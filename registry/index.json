@@ -1,0 +1,276 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-27T21:20:25Z",
+  "plugins": [
+    {
+      "id": "antigravity",
+      "name": "Antigravity Native ACP Plugin",
+      "description": "Official first-party Antigravity (agy) native ACP v1 subprocess bridge plugin for eucli-agent-scheduler.",
+      "homepage": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/tree/main/plugins/antigravity",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishedAt": "2026-12-27T21:20:25Z",
+          "schedulerCompatibility": ">=0.2.0, <1.0.0",
+          "protocolVersion": 1,
+          "capabilities": {
+            "commands": true,
+            "configOptions": true,
+            "elicitation": false,
+            "multimodalImage": true,
+            "plan": true,
+            "resume": true,
+            "steering": false,
+            "usage": true
+          },
+          "upstreamCompatibility": {
+            "target": "antigravity-cli",
+            "protocol": "agy-acp-v1",
+            "verifiedVersion": "1.6.4",
+            "testedRange": ">=1.6.0, <1.7.0",
+            "policy": "warn-on-untested"
+          },
+          "artifacts": [
+            {
+              "os": "linux",
+              "arch": "aarch64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/antigravity-v0.1.0/antigravity-0.1.0-linux-aarch64.zip",
+              "sha256": "cca2bf29070cdc555be70a4b668dc53c119ee5dff7bf1195a767fec5dda92a39",
+              "sizeBytes": 1574710
+            },
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/antigravity-v0.1.0/antigravity-0.1.0-linux-x86_64.zip",
+              "sha256": "e52b70f2d16daa4c864069818f068110d9d54acff5035eb75e34f989b08a57b7",
+              "sizeBytes": 1566489
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/antigravity-v0.1.0/antigravity-0.1.0-windows-x86_64.zip",
+              "sha256": "5f00ab7bad1af5b367bf9dd76a54bda41ee50ebd5d6a64fc17c3ca01d48f878f",
+              "sizeBytes": 1303210
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "claude-code",
+      "name": "Claude Code Native Stream-JSON Plugin",
+      "description": "Official native Claude Code plugin using Claude CLI bidirectional stream-json and control protocol over stdio.",
+      "homepage": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/tree/main/plugins/claude-code",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishedAt": "2026-12-27T21:20:25Z",
+          "schedulerCompatibility": ">=0.2.0, <1.0.0",
+          "protocolVersion": 1,
+          "capabilities": {
+            "commands": true,
+            "configOptions": true,
+            "elicitation": true,
+            "multimodalImage": true,
+            "plan": true,
+            "resume": true,
+            "steering": true,
+            "usage": true
+          },
+          "upstreamCompatibility": {
+            "target": "claude-code-cli",
+            "protocol": "claude-stream-json-control-v1",
+            "verifiedVersion": "2.1.332",
+            "testedRange": ">=2.1.0, <2.2.0",
+            "policy": "warn-on-untested"
+          },
+          "artifacts": [
+            {
+              "os": "linux",
+              "arch": "aarch64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/claude-code-v0.1.0/claude-code-0.1.0-linux-aarch64.zip",
+              "sha256": "d78daccbdd62ef04614eaef8d74db519a9ead9b8fa364d840f0c60581b8258a3",
+              "sizeBytes": 985437
+            },
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/claude-code-v0.1.0/claude-code-0.1.0-linux-x86_64.zip",
+              "sha256": "511c16904b135ea9d63d6273772c0227626b1d517a75aaf12097d08a584b68be",
+              "sizeBytes": 988398
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/claude-code-v0.1.0/claude-code-0.1.0-windows-x86_64.zip",
+              "sha256": "5ae39fb05965575a1a17bf1e8525c5d85cbd24d0203f012be711506e38720ea3",
+              "sizeBytes": 792706
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "codex",
+      "name": "Codex Native App-Server Plugin",
+      "description": "First-party native Codex app-server (JSON-RPC v2 stdio) plugin for eucli-agent-scheduler.",
+      "homepage": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/tree/main/plugins/codex",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishedAt": "2026-12-27T21:20:25Z",
+          "schedulerCompatibility": ">=0.2.0, <1.0.0",
+          "protocolVersion": 1,
+          "capabilities": {
+            "commands": false,
+            "configOptions": true,
+            "elicitation": true,
+            "multimodalImage": true,
+            "plan": true,
+            "resume": true,
+            "steering": true,
+            "usage": true
+          },
+          "upstreamCompatibility": {
+            "target": "codex-cli",
+            "protocol": "codex-app-server-v2",
+            "verifiedVersion": "0.172.0",
+            "testedRange": ">=0.172.0, <0.173.0",
+            "policy": "warn-on-untested"
+          },
+          "artifacts": [
+            {
+              "os": "linux",
+              "arch": "aarch64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/codex-v0.1.0/codex-0.1.0-linux-aarch64.zip",
+              "sha256": "eb5a384fe520c3919054ace40f72a9f6e1bddaa4f9aff001b4fe0793a339d1f1",
+              "sizeBytes": 1352294
+            },
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/codex-v0.1.0/codex-0.1.0-linux-x86_64.zip",
+              "sha256": "18a4699866570e23dddd028d81cf456d4431693cf1a5658af2bf3bf398e77ee4",
+              "sizeBytes": 1343504
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/codex-v0.1.0/codex-0.1.0-windows-x86_64.zip",
+              "sha256": "214b6b8befe6d3016c553fb6f9b664b1a0f9520fef60028905cb9a504bc5c1ab",
+              "sizeBytes": 1140879
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eucli-box",
+      "name": "Eucli Box Native Direct Bridge",
+      "description": "Connects directly to a running eucli-box daemon over its native HTTP and WebSocket gateway API without ACP.",
+      "homepage": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/tree/main/plugins/eucli-box",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishedAt": "2026-12-27T21:20:25Z",
+          "schedulerCompatibility": ">=0.2.0, <1.0.0",
+          "protocolVersion": 1,
+          "capabilities": {
+            "commands": false,
+            "configOptions": true,
+            "elicitation": false,
+            "multimodalImage": true,
+            "plan": false,
+            "resume": true,
+            "steering": false,
+            "usage": true
+          },
+          "upstreamCompatibility": {
+            "target": "eucli-box",
+            "protocol": "eucli-box-gateway-http-ws-v1",
+            "verifiedVersion": "0.1.0",
+            "testedRange": ">=0.1.0, <1.0.0",
+            "policy": "warn-on-untested"
+          },
+          "artifacts": [
+            {
+              "os": "linux",
+              "arch": "aarch64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/eucli-box-v0.1.0/eucli-box-0.1.0-linux-aarch64.zip",
+              "sha256": "32c6b8a509d1160b63f1f89e7261e34d6bf6b3890949fbd2bd2ba6ffad1ac2e9",
+              "sizeBytes": 1939752
+            },
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/eucli-box-v0.1.0/eucli-box-0.1.0-linux-x86_64.zip",
+              "sha256": "7e844d3568f11ffab762b11dfccec49021d61d5bef7d4862d7e48fbbe407df39",
+              "sizeBytes": 1919204
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/eucli-box-v0.1.0/eucli-box-0.1.0-windows-x86_64.zip",
+              "sha256": "65a5d769aa6e4f7f2914b9cfa208aea850d8b09c46ab6503877b02d14e509d89",
+              "sizeBytes": 1625993
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "generic-acp",
+      "name": "Generic ACP Bridge",
+      "description": "Universal standard ACP v1 subprocess bridge plugin for eucli-agent-scheduler.",
+      "homepage": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/tree/main/plugins/generic-acp",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishedAt": "2026-12-27T21:20:25Z",
+          "schedulerCompatibility": ">=0.2.0, <1.0.0",
+          "protocolVersion": 1,
+          "capabilities": {
+            "commands": true,
+            "configOptions": true,
+            "elicitation": true,
+            "multimodalImage": true,
+            "plan": true,
+            "resume": true,
+            "steering": false,
+            "usage": true
+          },
+          "upstreamCompatibility": {
+            "target": "acp-agent",
+            "protocol": "acp-v1",
+            "verifiedVersion": "1",
+            "testedRange": "1",
+            "policy": "warn-on-untested"
+          },
+          "artifacts": [
+            {
+              "os": "linux",
+              "arch": "aarch64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/generic-acp-v0.1.0/generic-acp-0.1.0-linux-aarch64.zip",
+              "sha256": "8b54ab18d6119e27ddccc98b8ebf670a604a55ae68ebcb66d31d82d252094769",
+              "sizeBytes": 3246509
+            },
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/generic-acp-v0.1.0/generic-acp-0.1.0-linux-x86_64.zip",
+              "sha256": "fdbb11c1c3b84d03f31d16fec804ba477c93a1ed8c664ed15350920067c85216",
+              "sizeBytes": 3250683
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/generic-acp-v0.1.0/generic-acp-0.1.0-windows-x86_64.zip",
+              "sha256": "a6894449646faab9c1d066112d142af02ce4e3ec02c879fe0fd42fe14adb303e",
+              "sizeBytes": 2809065
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
