@@ -24,4 +24,6 @@
 4. **中央插件协议与迁移契约**：
    - 支持 `--data-migration <plugin-data-dir>`，向 stdout 输出单行 JSON 结果并退出 `0`；
    - 运行态通过 stdio NDJSON 执行 `protocolVersion = 1` 握手（`hello` / `ready`）、心跳、会话开关、轮次执行、权限/追问回调与优雅停机；人类可读日志一律写入 `stderr`。
-5. **离线包结构**：每个插件发布 ZIP 根目录包含 `manifest.json`、`config.json` 与对应平台可执行文件（`bin/<os>-<arch>/<binary>`），可直接通过 `eucli-as plugin import <zip>` 导入调度器。
+5. **离线包与云端静态索引发布**：
+   - 每个插件发布 ZIP 根目录包含 `manifest.json`、`config.json` 与对应平台可执行文件（`bin/<binary>`），可直接通过 `eucli-as plugin import <zip>` 离线导入调度器；
+   - 云端手动触发 `.github/workflows/release-plugin.yml` 后，将在三平台（`windows-x86_64`、`linux-x86_64`、`macos-aarch64`）依次完成测试、构建与确定性打包，按「先传 `<plugin-id>-v<version>` Release 资产、后更新 `registry/index.json`」顺序发布，供 `eucli-agent-scheduler` 的静态商店索引直读安装与升级。
