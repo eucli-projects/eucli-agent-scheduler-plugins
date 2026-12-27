@@ -1,0 +1,183 @@
+name: Release Plugins
+
+on:
+  workflow_dispatch:
+    inputs:
+      plugin_id:
+        description: 'Target plugin ID under plugins/ (leave empty to release all plugins)'
+        type: string
+        required: false
+        default: ''
+      dry_run:
+        description: 'Build, test, pack, and preview registry/index.json without mutating GitHub'
+        type: boolean
+        required: false
+        default: false
+      force:
+        description: 'Overwrite existing release assets and same-version index entries'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Build & Pack (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: .dev-tools/go.mod
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Rust cargo cache (shared with CI)
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "eucli-agent-scheduler-plugins-v1"
+          workspaces: |
+            plugins/antigravity -> target
+            plugins/claude-code -> target
+            plugins/codex -> target
+            plugins/eucli-box -> target
+            plugins/generic-acp -> target
+
+      - name: Test and package plugins
+        shell: bash
+        env:
+          PLUGIN_ID: ${{ inputs.plugin_id }}
+        run: |
+          set -euo pipefail
+          common_args=(--root ..)
+          if [ -n "$PLUGIN_ID" ]; then
+            common_args+=(--plugin "$PLUGIN_ID")
+          fi
+          go -C .dev-tools run ./cmd/plugin-ops "${common_args[@]}" fmt-check
+          go -C .dev-tools run ./cmd/plugin-ops "${common_args[@]}" clippy
+          go -C .dev-tools run ./cmd/plugin-ops "${common_args[@]}" test
+          go -C .dev-tools run ./cmd/plugin-ops "${common_args[@]}" --out dist/plugins package
+          ls -lh dist/plugins
+
+      - name: Upload platform plugin archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-zips-${{ matrix.os }}
+          path: dist/plugins/*.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Releases & Update Static Store Index
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: .dev-tools/go.mod
+
+      - name: Download multi-platform plugin archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: plugin-zips-*
+          merge-multiple: true
+          path: dist/release-artifacts
+
+      - name: Build static store index and per-plugin SHA256SUMS
+        shell: bash
+        env:
+          PLUGIN_ID: ${{ inputs.plugin_id }}
+          FORCE_MODE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          ls -lh dist/release-artifacts
+          args=(--root .. --artifacts dist/release-artifacts --index registry/index.json --repo "${GITHUB_REPOSITORY}")
+          if [ -n "$PLUGIN_ID" ]; then
+            args+=(--plugin "$PLUGIN_ID")
+          fi
+          if [ "$FORCE_MODE" = "true" ]; then
+            args+=(--force)
+          fi
+          go -C .dev-tools run ./cmd/plugin-ops "${args[@]}" build-index
+          jq . registry/index.json >/dev/null
+          head -n 60 registry/index.json
+
+      - name: Upload GitHub Releases first, then commit static store index
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PLUGIN_ID: ${{ inputs.plugin_id }}
+          FORCE_MODE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          # Step 1: Upload all plugin releases & verify assets before touching registry/index.json
+          while IFS=$'\t' read -r pid ver files_csv; do
+            if [ -n "$PLUGIN_ID" ] && [ "$pid" != "$PLUGIN_ID" ]; then
+              continue
+            fi
+            tag="${pid}-v${ver}"
+            IFS=',' read -r -a file_list <<< "$files_csv"
+            upload_paths=()
+            for fname in "${file_list[@]}"; do
+              fpath="dist/release-artifacts/${fname}"
+              test -f "$fpath"
+              upload_paths+=("$fpath")
+            done
+            sums_file="dist/release-artifacts/${tag}-SHA256SUMS.txt"
+            test -f "$sums_file"
+            upload_paths+=("$sums_file")
+
+            if gh release view "$tag" >/dev/null 2>&1; then
+              if [ "$FORCE_MODE" != "true" ]; then
+                echo "Release $tag already exists and force=false" >&2
+                exit 1
+              fi
+              gh release upload "$tag" "${upload_paths[@]}" --clobber
+            else
+              gh release create "$tag" "${upload_paths[@]}" \
+                --title "$tag" \
+                --notes "Official eucli-agent-scheduler plugin release ${tag} (windows-x86_64, linux-x86_64, macos-aarch64)."
+            fi
+            gh release view "$tag" --json tagName,assets --jq '{tag: .tagName, assets: [.assets[].name]}'
+          done < <(jq -r '
+            .plugins[]
+            | .id as $id
+            | (.versions | last)
+            | [$id, .version, ([.artifacts[] | (.url | split("/") | last)] | join(","))]
+            | @tsv
+          ' registry/index.json)
+
+          # Step 2: Atomically commit & push registry/index.json to main
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add registry/index.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(registry): publish plugin store index"
+            git push origin HEAD:main
+          fi

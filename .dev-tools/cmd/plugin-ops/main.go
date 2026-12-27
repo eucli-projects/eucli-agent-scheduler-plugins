@@ -36,10 +36,15 @@ type upstreamCompatibility struct {
 }
 
 type pluginManifest struct {
-	ID                    string                 `json:"id"`
-	Version               string                 `json:"version"`
-	Binaries              []binarySpec           `json:"binaries"`
-	UpstreamCompatibility *upstreamCompatibility `json:"upstreamCompatibility"`
+	ProtocolVersion        int                    `json:"protocolVersion"`
+	ID                     string                 `json:"id"`
+	Name                   string                 `json:"name"`
+	Description            string                 `json:"description"`
+	Version                string                 `json:"version"`
+	SchedulerCompatibility string                 `json:"schedulerCompatibility"`
+	Binaries               []binarySpec           `json:"binaries"`
+	Capabilities           map[string]any         `json:"capabilities"`
+	UpstreamCompatibility  *upstreamCompatibility `json:"upstreamCompatibility"`
 }
 
 type pluginCrate struct {
@@ -57,13 +62,17 @@ func run(args []string) int {
 	fs := flag.NewFlagSet("plugin-ops", flag.ContinueOnError)
 	root := fs.String("root", ".", "repository root directory")
 	outDir := fs.String("out", "dist/plugins", "output directory for packaged ZIPs (package subcommand)")
+	artifactsDir := fs.String("artifacts", "dist/plugins", "directory of packaged ZIPs (build-index subcommand)")
+	indexPath := fs.String("index", "registry/index.json", "static store catalog JSON path (build-index subcommand)")
+	repoSlug := fs.String("repo", "eucli-projects/eucli-agent-scheduler-plugins", "GitHub owner/repo for release URLs (build-index subcommand)")
+	force := fs.Bool("force", false, "allow overwriting same version in static index")
 	only := fs.String("plugin", "", "optional single plugin directory name under plugins/")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintf(os.Stderr, "[plugin-ops] flag error: %v\n", err)
 		return 2
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "[plugin-ops] usage: plugin-ops [--root <dir>] [--plugin <id>] [--out <dir>] <fmt-check|clippy|test|package>")
+		fmt.Fprintln(os.Stderr, "[plugin-ops] usage: plugin-ops [--root <dir>] [--plugin <id>] [--out <dir>] <fmt-check|clippy|test|package|build-index>")
 		return 2
 	}
 	subcmd := fs.Arg(0)
@@ -92,14 +101,20 @@ func run(args []string) int {
 	case "test":
 		return runCargoAll(crates, "test", "--locked")
 	case "package":
-		dest := *outDir
-		if !filepath.IsAbs(dest) {
-			dest = filepath.Join(absRoot, dest)
-		}
+		dest := resolveUnderRoot(absRoot, *outDir)
 		if err := packageAll(crates, dest); err != nil {
 			fmt.Fprintf(os.Stderr, "[plugin-ops] package failed: %v\n", err)
 			return 1
 		}
+		return 0
+	case "build-index":
+		artDir := resolveUnderRoot(absRoot, *artifactsDir)
+		idxPath := resolveUnderRoot(absRoot, *indexPath)
+		if err := buildStoreIndex(crates, artDir, idxPath, *repoSlug, *force); err != nil {
+			fmt.Fprintf(os.Stderr, "[plugin-ops] build-index failed: %v\n", err)
+			return 1
+		}
+		fmt.Printf("[plugin-ops] UPDATED %s (%d plugins)\n", idxPath, len(crates))
 		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "[plugin-ops] unknown subcommand: %s\n", subcmd)
@@ -421,6 +436,13 @@ func sha256File(p string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func resolveUnderRoot(absRoot, p string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(absRoot, p)
 }
 
 func fileExists(p string) bool {
