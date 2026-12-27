@@ -1,0 +1,75 @@
+{
+  "protocolVersion": 1,
+  "id": "eucli-box",
+  "name": "Eucli Box Native Direct Bridge",
+  "description": "Connects directly to a running eucli-box daemon over its native HTTP and WebSocket gateway API without ACP.",
+  "version": "0.1.0",
+  "schedulerCompatibility": ">=0.2.0, <1.0.0",
+  "upstreamCompatibility": {
+    "target": "eucli-box",
+    "protocol": "eucli-box-gateway-http-ws-v1",
+    "verifiedVersion": "0.1.0",
+    "testedRange": ">=0.1.0, <1.0.0",
+    "policy": "warn-on-untested"
+  },
+  "hosting": {
+    "resident": true,
+    "start": "lazy",
+    "restart": "on-failure",
+    "stopTimeoutMs": 5000
+  },
+  "binaries": [
+    {
+      "os": "windows",
+      "arch": "x86_64",
+      "path": "bin/eucli-box-plugin.exe"
+    },
+    {
+      "os": "linux",
+      "arch": "x86_64",
+      "path": "bin/eucli-box-plugin"
+    },
+    {
+      "os": "macos",
+      "arch": "aarch64",
+      "path": "bin/eucli-box-plugin-macos-arm64"
+    },
+    {
+      "os": "macos",
+      "arch": "x86_64",
+      "path": "bin/eucli-box-plugin-macos-x64"
+    }
+  ],
+  "capabilities": {
+    "resume": true,
+    "multimodalImage": true,
+    "steering": false,
+    "elicitation": false,
+    "configOptions": true,
+    "commands": false,
+    "plan": false,
+    "usage": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "boxUrl": {
+        "type": "string",
+        "description": "Base HTTP(S) URL of the running eucli-box gateway daemon (for example http://127.0.0.1:18080)."
+      },
+      "boxApiKey": {
+        "type": "string",
+        "description": "Bearer API key (gateway fixed key or persistent business key) for authenticating with eucli-box."
+      },
+      "defaultRoleId": {
+        "type": "string",
+        "description": "Optional fallback eucli-box role ID used when a session does not explicitly select a role."
+      },
+      "requestTimeoutSecs": {
+        "type": "integer",
+        "description": "Per-request timeout in seconds for eucli-box HTTP control requests."
+      }
+    }
+  }
+}

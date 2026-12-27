@@ -1,0 +1,14 @@
+{
+  "command": "claude",
+  "extraArgs": [],
+  "defaultModel": "",
+  "defaultEffort": "",
+  "permissionMode": "default",
+  "addDirs": [],
+  "allowedTools": [],
+  "disallowedTools": [],
+  "dangerouslySkipPermissions": false,
+  "forwardSubagentText": false,
+  "appendSystemPrompt": "",
+  "env": {}
+}

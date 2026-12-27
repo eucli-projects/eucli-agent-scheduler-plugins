@@ -1,0 +1,10 @@
+{
+  "command": "codex",
+  "extraArgs": [],
+  "defaultModel": "",
+  "defaultEffort": "",
+  "approvalPolicy": "on-request",
+  "sandboxMode": "workspace-write",
+  "configOverrides": {},
+  "env": {}
+}

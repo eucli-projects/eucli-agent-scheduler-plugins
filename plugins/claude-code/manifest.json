@@ -1,0 +1,152 @@
+{
+  "protocolVersion": 1,
+  "id": "claude-code",
+  "name": "Claude Code Native Stream-JSON Plugin",
+  "description": "Official native Claude Code plugin using Claude CLI bidirectional stream-json and control protocol over stdio.",
+  "version": "0.1.0",
+  "schedulerCompatibility": ">=0.2.0, <1.0.0",
+  "upstreamCompatibility": {
+    "target": "claude-code-cli",
+    "protocol": "claude-stream-json-control-v1",
+    "verifiedVersion": "2.1.332",
+    "testedRange": ">=2.1.0, <2.2.0",
+    "policy": "warn-on-untested"
+  },
+  "hosting": {
+    "resident": true,
+    "start": "lazy",
+    "restart": "on-failure",
+    "stopTimeoutMs": 5000
+  },
+  "binaries": [
+    {
+      "os": "windows",
+      "arch": "x86_64",
+      "path": "bin/eucli-plugin-claude-code.exe"
+    },
+    {
+      "os": "windows",
+      "arch": "aarch64",
+      "path": "bin/eucli-plugin-claude-code.exe"
+    },
+    {
+      "os": "linux",
+      "arch": "x86_64",
+      "path": "bin/eucli-plugin-claude-code"
+    },
+    {
+      "os": "linux",
+      "arch": "aarch64",
+      "path": "bin/eucli-plugin-claude-code"
+    },
+    {
+      "os": "macos",
+      "arch": "x86_64",
+      "path": "bin/eucli-plugin-claude-code"
+    },
+    {
+      "os": "macos",
+      "arch": "aarch64",
+      "path": "bin/eucli-plugin-claude-code"
+    }
+  ],
+  "capabilities": {
+    "resume": true,
+    "multimodalImage": true,
+    "steering": true,
+    "elicitation": true,
+    "configOptions": true,
+    "commands": true,
+    "plan": true,
+    "usage": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "command": {
+        "type": "string",
+        "default": "claude",
+        "description": "Claude Code executable name or explicit path."
+      },
+      "extraArgs": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "description": "Additional CLI flags appended when spawning Claude Code."
+      },
+      "defaultModel": {
+        "type": "string",
+        "default": "",
+        "description": "Default Claude model alias or identifier when not overridden per session."
+      },
+      "defaultEffort": {
+        "type": "string",
+        "default": "",
+        "description": "Default reasoning effort level (e.g. low, medium, high, max)."
+      },
+      "permissionMode": {
+        "type": "string",
+        "enum": [
+          "default",
+          "acceptEdits",
+          "bypassPermissions",
+          "plan",
+          "dontAsk",
+          ""
+        ],
+        "default": "default",
+        "description": "Default Claude Code permission mode for tool execution."
+      },
+      "addDirs": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "description": "Additional workspace directories granted to Claude Code via --add-dir."
+      },
+      "allowedTools": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "description": "Pre-approved tool patterns forwarded via --allowedTools."
+      },
+      "disallowedTools": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "description": "Blocked tool patterns forwarded via --disallowedTools."
+      },
+      "dangerouslySkipPermissions": {
+        "type": "boolean",
+        "default": false,
+        "description": "Pass --dangerously-skip-permissions (sandboxed environments only)."
+      },
+      "forwardSubagentText": {
+        "type": "boolean",
+        "default": false,
+        "description": "Pass --forward-subagent-text to include subagent stream messages."
+      },
+      "appendSystemPrompt": {
+        "type": "string",
+        "default": "",
+        "description": "Extra system prompt instructions passed during initialize."
+      },
+      "env": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        },
+        "default": {},
+        "description": "Additional environment variables injected into spawned Claude Code processes."
+      }
+    }
+  }
+}

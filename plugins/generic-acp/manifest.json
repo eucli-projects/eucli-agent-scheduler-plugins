@@ -1,0 +1,107 @@
+{
+  "protocolVersion": 1,
+  "id": "generic-acp",
+  "name": "Generic ACP Bridge",
+  "description": "Universal standard ACP v1 subprocess bridge plugin for eucli-agent-scheduler.",
+  "version": "0.1.0",
+  "schedulerCompatibility": ">=0.2.0, <1.0.0",
+  "upstreamCompatibility": {
+    "target": "acp-agent",
+    "protocol": "acp-v1",
+    "verifiedVersion": "1",
+    "testedRange": "1",
+    "policy": "warn-on-untested"
+  },
+  "hosting": {
+    "resident": true,
+    "start": "lazy",
+    "restart": "on-failure",
+    "stopTimeoutMs": 5000
+  },
+  "binaries": [
+    {
+      "os": "windows",
+      "arch": "x86_64",
+      "path": "bin/eucli-plugin-generic-acp.exe"
+    },
+    {
+      "os": "windows",
+      "arch": "aarch64",
+      "path": "bin/eucli-plugin-generic-acp.exe"
+    },
+    {
+      "os": "linux",
+      "arch": "x86_64",
+      "path": "bin/eucli-plugin-generic-acp"
+    },
+    {
+      "os": "linux",
+      "arch": "aarch64",
+      "path": "bin/eucli-plugin-generic-acp"
+    },
+    {
+      "os": "macos",
+      "arch": "x86_64",
+      "path": "bin/eucli-plugin-generic-acp"
+    },
+    {
+      "os": "macos",
+      "arch": "aarch64",
+      "path": "bin/eucli-plugin-generic-acp"
+    }
+  ],
+  "capabilities": {
+    "resume": true,
+    "multimodalImage": true,
+    "steering": false,
+    "elicitation": true,
+    "configOptions": true,
+    "commands": true,
+    "plan": true,
+    "usage": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "command": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Default ACP v1 subprocess command and arguments (e.g. [\"claude-agent-acp\"])."
+      },
+      "env": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        },
+        "description": "Environment variables injected into spawned ACP subprocesses."
+      },
+      "optionAliases": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        },
+        "description": "Maps scheduler canonical option names (model/effort/mode) to agent-specific ACP option IDs."
+      },
+      "valueAliases": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "description": "Maps canonical option values (for effort/mode/etc.) to agent-specific ACP option values."
+      },
+      "preferredRejectIds": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Ordered preference list of ACP permission option IDs when denying without an explicit optionId."
+      }
+    }
+  }
+}

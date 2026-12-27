@@ -1,0 +1,121 @@
+{
+  "protocolVersion": 1,
+  "id": "codex",
+  "name": "Codex Native App-Server Plugin",
+  "description": "First-party native Codex app-server (JSON-RPC v2 stdio) plugin for eucli-agent-scheduler.",
+  "version": "0.1.0",
+  "schedulerCompatibility": ">=0.2.0, <1.0.0",
+  "upstreamCompatibility": {
+    "target": "codex-cli",
+    "protocol": "codex-app-server-v2",
+    "verifiedVersion": "0.172.0",
+    "testedRange": ">=0.172.0, <0.173.0",
+    "policy": "warn-on-untested"
+  },
+  "hosting": {
+    "resident": true,
+    "start": "lazy",
+    "restart": "on-failure",
+    "stopTimeoutMs": 5000
+  },
+  "binaries": [
+    {
+      "os": "windows",
+      "arch": "x86_64",
+      "path": "bin/eucli-plugin-codex.exe"
+    },
+    {
+      "os": "windows",
+      "arch": "aarch64",
+      "path": "bin/eucli-plugin-codex.exe"
+    },
+    {
+      "os": "linux",
+      "arch": "x86_64",
+      "path": "bin/eucli-plugin-codex"
+    },
+    {
+      "os": "linux",
+      "arch": "aarch64",
+      "path": "bin/eucli-plugin-codex"
+    },
+    {
+      "os": "macos",
+      "arch": "x86_64",
+      "path": "bin/eucli-plugin-codex"
+    },
+    {
+      "os": "macos",
+      "arch": "aarch64",
+      "path": "bin/eucli-plugin-codex"
+    }
+  ],
+  "capabilities": {
+    "resume": true,
+    "multimodalImage": true,
+    "steering": true,
+    "elicitation": true,
+    "configOptions": true,
+    "commands": false,
+    "plan": true,
+    "usage": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "command": {
+        "type": "string",
+        "default": "codex",
+        "description": "Codex CLI executable name or explicit path (supports Windows .exe/.cmd/.bat lookup)."
+      },
+      "extraArgs": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Additional arguments appended after `app-server` when launching Codex."
+      },
+      "defaultModel": {
+        "type": "string",
+        "description": "Default Codex model identifier when not overridden per session."
+      },
+      "defaultEffort": {
+        "type": "string",
+        "description": "Default reasoning effort level when not overridden per session."
+      },
+      "approvalPolicy": {
+        "type": "string",
+        "enum": [
+          "untrusted",
+          "on-failure",
+          "on-request",
+          "never",
+          ""
+        ],
+        "description": "Default Codex approval policy when neither session options nor permission policy overrides it."
+      },
+      "sandboxMode": {
+        "type": "string",
+        "enum": [
+          "read-only",
+          "workspace-write",
+          "danger-full-access",
+          ""
+        ],
+        "description": "Default Codex sandbox mode for new and resumed threads."
+      },
+      "configOverrides": {
+        "type": "object",
+        "description": "Key-value overrides forwarded in thread/start and thread/resume `config`."
+      },
+      "env": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        },
+        "description": "Extra environment variables injected into spawned `codex app-server` processes."
+      }
+    }
+  }
+}

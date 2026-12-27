@@ -1,0 +1,131 @@
+{
+  "protocolVersion": 1,
+  "id": "antigravity",
+  "name": "Antigravity Native ACP Plugin",
+  "description": "Official first-party Antigravity (agy) native ACP v1 subprocess bridge plugin for eucli-agent-scheduler.",
+  "version": "0.1.0",
+  "schedulerCompatibility": ">=0.2.0, <1.0.0",
+  "upstreamCompatibility": {
+    "target": "antigravity-cli",
+    "protocol": "agy-acp-v1",
+    "verifiedVersion": "1.6.4",
+    "testedRange": ">=1.6.0, <1.7.0",
+    "policy": "warn-on-untested"
+  },
+  "hosting": {
+    "resident": true,
+    "start": "lazy",
+    "restart": "on-failure",
+    "stopTimeoutMs": 5000
+  },
+  "binaries": [
+    {
+      "os": "windows",
+      "arch": "x86_64",
+      "path": "bin/eucli-plugin-antigravity.exe"
+    },
+    {
+      "os": "windows",
+      "arch": "aarch64",
+      "path": "bin/eucli-plugin-antigravity.exe"
+    },
+    {
+      "os": "linux",
+      "arch": "x86_64",
+      "path": "bin/eucli-plugin-antigravity"
+    },
+    {
+      "os": "linux",
+      "arch": "aarch64",
+      "path": "bin/eucli-plugin-antigravity"
+    },
+    {
+      "os": "macos",
+      "arch": "x86_64",
+      "path": "bin/eucli-plugin-antigravity"
+    },
+    {
+      "os": "macos",
+      "arch": "aarch64",
+      "path": "bin/eucli-plugin-antigravity"
+    }
+  ],
+  "capabilities": {
+    "resume": true,
+    "multimodalImage": true,
+    "steering": false,
+    "elicitation": false,
+    "configOptions": true,
+    "commands": true,
+    "plan": true,
+    "usage": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "command": {
+        "type": "string",
+        "default": "agy",
+        "description": "Antigravity CLI executable name or absolute path (default: \"agy\")."
+      },
+      "extraArgs": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Additional CLI arguments appended to `agy acp --stdio`."
+      },
+      "sandbox": {
+        "type": "boolean",
+        "description": "Pass `--sandbox` to run Antigravity with terminal sandbox restrictions."
+      },
+      "dangerouslySkipPermissions": {
+        "type": "boolean",
+        "description": "Pass `--dangerously-skip-permissions` to auto-approve tool permissions in Antigravity."
+      },
+      "addDirs": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Workspace directories passed as repeatable `--add-dir <DIR>` flags."
+      },
+      "agent": {
+        "type": "string",
+        "description": "Agent profile name passed via `--agent <AGENT>`."
+      },
+      "appDataDir": {
+        "type": "string",
+        "description": "Application data directory override passed via `--app-data-dir <DIR>`."
+      },
+      "processPerSession": {
+        "type": "boolean",
+        "description": "Pass `--process-per-session` to isolate each ACP session in a worker process."
+      },
+      "disableTelemetry": {
+        "type": "boolean",
+        "description": "Pass `--disable-telemetry` to disable Antigravity telemetry."
+      },
+      "defaultModel": {
+        "type": "string",
+        "description": "Default Antigravity model ID applied when a session does not explicitly select one."
+      },
+      "systemPromptAppend": {
+        "type": "string",
+        "description": "Extra instructions sent via `_meta.antigravity.systemPrompt.append` on prompts."
+      },
+      "autoReview": {
+        "type": "boolean",
+        "description": "Default value for `_meta.antigravity.autoReview` on prompts."
+      },
+      "env": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        },
+        "description": "Environment variables injected into spawned Antigravity subprocesses."
+      }
+    }
+  }
+}

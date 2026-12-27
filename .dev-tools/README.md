@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | [common/](common/README.md) | 零依赖公共底座（自隔离、进程树、造数引擎、CI 路由、动作调度与预览原语） | 新增或扩展验证原子与业务造数主题时 |
 | [cmd/run-actions/](cmd/run-actions/README.md) | 跨平台读取 `eucli-run.json` 顺序编排薄封装动作 | 本地或云端 CI 触发组合验证入口时 |
+| [cmd/plugin-ops/](cmd/plugin-ops/README.md) | 跨平台遍历 `plugins/*` 执行 Rust 格式、Clippy、单测与确定性 ZIP 打包 | 批量检查全部独立插件或产出离线安装包时 |
 | [cmd/ci-route/](cmd/ci-route/README.md) | 将重型验证默认路由到云端 CI 并保留离线本地兜底 | 触发 `verify-all` / `verify-instances` 时 |
 | [cmd/eucli-testdata/](cmd/eucli-testdata/README.md) | 测试数据即代码命令行工具（`list` / `generate` / `clean`） | 外部目录注入确定性隔离数据时 |
 | [cmd/verify-doc-check/](cmd/verify-doc-check/README.md) | `edm` 严格一跳文档体检原子与双项负向反证 | 验证文档树零死链与一跳直达时 |
