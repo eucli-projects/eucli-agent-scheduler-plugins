@@ -30,6 +30,11 @@
       "path": "bin/eucli-box-plugin"
     },
     {
+      "os": "linux",
+      "arch": "aarch64",
+      "path": "bin/eucli-box-plugin"
+    },
+    {
       "os": "macos",
       "arch": "aarch64",
       "path": "bin/eucli-box-plugin-macos-arm64"
