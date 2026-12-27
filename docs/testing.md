@@ -7,7 +7,7 @@
 ## 验证分层
 
 1. **仓库治理静态门禁（`verify-static`）**：统一执行 `edm --strict` 文档体检、`gitleaks` 脱敏密钥扫描、`.dev-tools` Go 静态 Lint、单一事实源校验、多栈 Rust `Cargo.toml` Lint 基线核对（`LINT-09`）、硬编码超时扫描（`AP-01`），以及测试体系元自检（`ISO-02`、`SIZE-01`、`CI-01`/`CI-02` 与模板印记）。
-2. **全插件代码内测与协议回归（`verify-unit`）**：对 `plugins/` 下每款独立插件分别运行 `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 与 `cargo test --locked`，并通过内置 Mock 下游探针端到端覆盖中央协议握手、会话恢复、多模态图片输入、权限审批、追问交互、取消/打断与 `--data-migration`。
+2. **全插件代码内测与协议回归（`verify-unit`）**：并行覆盖 `.dev-tools` Go 工具单测（含 `plugin-ops emit-specs` 规格与 Schema 校验）、`plugin-release` Node.js 发布驱动单测及真实 Layer-1 `release-workflows` 集成测试，并对 `plugins/` 下每款独立插件分别运行 `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 与 `cargo test --locked`，通过内置 Mock 下游探针端到端覆盖中央协议握手、会话恢复、多模态图片输入、权限审批、追问交互、取消/打断与 `--data-migration`。
 3. **实例级验证与云端 CI（`verify-instances` / `verify-all`）**：默认经 `ci-route` 路由至双平台云端 CI（`ubuntu-latest` + `windows-latest`），同时保留 `verify-all-local` 本机离线兜底。
 
 ## 人工复核清单（非机械项）

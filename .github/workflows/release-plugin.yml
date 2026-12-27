@@ -9,15 +9,20 @@ on:
         required: false
         default: ''
       dry_run:
-        description: 'Build, test, pack, and preview registry/index.json without mutating GitHub'
+        description: 'Build, test, pack, and preview Layer-1 release + registry/index.json without mutating GitHub'
         type: boolean
         required: false
-        default: false
+        default: true
       force:
         description: 'Overwrite existing release assets and same-version index entries'
         type: boolean
         required: false
         default: false
+      core_ref:
+        description: 'Git ref of eucli-projects/release-workflows (Layer-1 pure release core) to execute'
+        type: string
+        required: false
+        default: 'main'
 
 permissions:
   contents: read
@@ -73,6 +78,8 @@ jobs:
           PLUGIN_ID: ${{ inputs.plugin_id }}
         run: |
           set -euo pipefail
+          out_dir="${RUNNER_TEMP}/plugin-zips"
+          mkdir -p "$out_dir"
           common_args=(--root ..)
           if [ -n "$PLUGIN_ID" ]; then
             common_args+=(--plugin "$PLUGIN_ID")
@@ -80,19 +87,19 @@ jobs:
           go -C .dev-tools run ./cmd/plugin-ops "${common_args[@]}" fmt-check
           go -C .dev-tools run ./cmd/plugin-ops "${common_args[@]}" clippy
           go -C .dev-tools run ./cmd/plugin-ops "${common_args[@]}" test
-          go -C .dev-tools run ./cmd/plugin-ops "${common_args[@]}" --out dist/plugins package
-          ls -lh dist/plugins
+          go -C .dev-tools run ./cmd/plugin-ops "${common_args[@]}" --out "$out_dir" package
+          ls -lh "$out_dir"
 
       - name: Upload platform plugin archives
         uses: actions/upload-artifact@v7
         with:
           name: plugin-zips-${{ matrix.platform }}
-          path: dist/plugins/*.zip
+          path: ${{ runner.temp }}/plugin-zips/*.zip
           if-no-files-found: error
           retention-days: 1
 
   publish:
-    name: Publish GitHub Releases & Update Static Store Index
+    name: Publish via Layer-1 Release Core
     needs: package
     runs-on: ubuntu-latest
     permissions:
@@ -101,90 +108,109 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          path: repo
           fetch-depth: 0
+
+      - name: Checkout release-workflows Layer-1 core
+        uses: actions/checkout@v7
+        with:
+          repository: eucli-projects/release-workflows
+          ref: ${{ inputs.core_ref }}
+          path: core
 
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: .dev-tools/go.mod
+          go-version-file: repo/.dev-tools/go.mod
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
 
       - name: Download multi-platform plugin archives
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           pattern: plugin-zips-*
           merge-multiple: true
-          path: dist/release-artifacts
+          path: ${{ runner.temp }}/release-artifacts
 
-      - name: Build static store index and per-plugin SHA256SUMS
+      - name: Emit per-plugin SHA256SUMS and Layer-1 publish specs
         shell: bash
         env:
           PLUGIN_ID: ${{ inputs.plugin_id }}
-          FORCE_MODE: ${{ inputs.force }}
         run: |
           set -euo pipefail
-          ls -lh dist/release-artifacts
-          args=(--root .. --artifacts dist/release-artifacts --index registry/index.json --repo "${GITHUB_REPOSITORY}")
+          ls -lh "${RUNNER_TEMP}/release-artifacts"
+          args=(
+            --root ..
+            --artifacts "${RUNNER_TEMP}/release-artifacts"
+            --specs-dir "${RUNNER_TEMP}/release-specs"
+            --index registry/index.json
+            --index-branch main
+            --repo "${GITHUB_REPOSITORY}"
+            --require-targets linux-aarch64,linux-x86_64,windows-x86_64
+          )
           if [ -n "$PLUGIN_ID" ]; then
             args+=(--plugin "$PLUGIN_ID")
+          fi
+          go -C repo/.dev-tools run ./cmd/plugin-ops "${args[@]}" emit-specs
+          ls -lh "${RUNNER_TEMP}/release-specs" "${RUNNER_TEMP}/release-specs/checksums"
+
+      - name: Execute Layer-1 release pipeline
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PLUGIN_ID: ${{ inputs.plugin_id }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          FORCE_MODE: ${{ inputs.force }}
+          RESULT_FILE: ${{ runner.temp }}/release-result.json
+        run: |
+          set -euo pipefail
+          args=(
+            repo/.dev-tools/cmd/plugin-release/run.mjs
+            --core core
+            --specs-dir "${RUNNER_TEMP}/release-specs"
+            --json
+          )
+          if [ -n "$PLUGIN_ID" ]; then
+            args+=(--plugin "$PLUGIN_ID")
+          fi
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
           fi
           if [ "$FORCE_MODE" = "true" ]; then
             args+=(--force)
           fi
-          go -C .dev-tools run ./cmd/plugin-ops "${args[@]}" build-index
-          jq . registry/index.json >/dev/null
-          head -n 60 registry/index.json
 
-      - name: Upload GitHub Releases first, then commit static store index
-        if: ${{ !inputs.dry_run }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PLUGIN_ID: ${{ inputs.plugin_id }}
-          FORCE_MODE: ${{ inputs.force }}
-        run: |
-          set -euo pipefail
-          # Step 1: Upload all plugin releases & verify assets before touching registry/index.json
-          while IFS=$'\t' read -r pid ver files_csv; do
-            if [ -n "$PLUGIN_ID" ] && [ "$pid" != "$PLUGIN_ID" ]; then
-              continue
-            fi
-            tag="${pid}-v${ver}"
-            IFS=',' read -r -a file_list <<< "$files_csv"
-            upload_paths=()
-            for fname in "${file_list[@]}"; do
-              fpath="dist/release-artifacts/${fname}"
-              test -f "$fpath"
-              upload_paths+=("$fpath")
-            done
-            sums_file="dist/release-artifacts/${tag}-SHA256SUMS.txt"
-            test -f "$sums_file"
-            upload_paths+=("$sums_file")
+          node "${args[@]}" > "${RESULT_FILE}"
+          cat "${RESULT_FILE}"
 
-            if gh release view "$tag" >/dev/null 2>&1; then
-              if [ "$FORCE_MODE" != "true" ]; then
-                echo "Release $tag already exists and force=false" >&2
-                exit 1
-              fi
-              gh release upload "$tag" "${upload_paths[@]}" --clobber
-            else
-              gh release create "$tag" "${upload_paths[@]}" \
-                --title "$tag" \
-                --notes "Official eucli-agent-scheduler plugin release ${tag} (windows-x86_64, linux-x86_64, linux-aarch64)."
-            fi
-            gh release view "$tag" --json tagName,assets --jq '{tag: .tagName, assets: [.assets[].name]}'
-          done < <(jq -r '
-            .plugins[]
-            | .id as $id
-            | (.versions | last)
-            | [$id, .version, ([.artifacts[] | (.url | split("/") | last)] | join(","))]
-            | @tsv
-          ' registry/index.json)
+          test -z "$(git -C repo status --porcelain)"
 
-          # Step 2: Atomically commit & push registry/index.json to main
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add registry/index.json
-          if ! git diff --cached --quiet; then
-            git commit -m "chore(registry): publish plugin store index"
-            git push origin HEAD:main
-          fi
+          node -e '
+            const fs = require("node:fs");
+            const summary = JSON.parse(fs.readFileSync(process.env.RESULT_FILE, "utf8"));
+            const modeLabel = summary.dryRun ? "DRY-RUN" : "LIVE";
+            const lines = [
+              `## ${modeLabel} Plugin Release (${summary.mode})`,
+              "",
+              `- **Total**: ${summary.totalCount} | **Published**: ${summary.publishedCount} | **Dry-Run**: ${summary.dryRunCount} | **Skipped**: ${summary.skippedCount} | **Force**: \`${summary.force}\``,
+              "",
+              "| Plugin | Version | Tag | Status | Policy / Reason | Release | Index Commit | Remote Verify |",
+              "| --- | --- | --- | --- | --- | --- | --- | --- |",
+              ...summary.results.map((item) => {
+                const r = item.result || {};
+                const policy = r.versionPolicy?.status || item.reason || "-";
+                const relLink = r.releaseUrl ? `[Release](${r.releaseUrl})` : "-";
+                const commitLink = r.indexCommitUrl ? `[Commit](${r.indexCommitUrl})` : "-";
+                const verify = r.remoteVerification?.ok
+                  ? `OK (${r.remoteVerification.verifiedAssets.length} assets)`
+                  : item.status === "dry-run" || item.status === "skipped"
+                    ? "-"
+                    : "N/A";
+                return `| \`${item.id}\` | \`${item.version}\` | \`${item.tag}\` | \`${item.status}\` | \`${policy}\` | ${relLink} | ${commitLink} | ${verify} |`;
+              }),
+            ];
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          '

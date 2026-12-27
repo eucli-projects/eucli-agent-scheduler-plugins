@@ -31,7 +31,8 @@
 | --- | --- | --- |
 | [共享支撑底座 (`common/`)](.dev-tools/common/README.md) | 零依赖公共支撑：自隔离会话、进程树回收、哨兵目录、造数引擎与 CI 路由 | 维护或扩展仓库级验证原子时 |
 | [跨平台动作执行器 (`run-actions`)](.dev-tools/cmd/run-actions/README.md) | 读取 `eucli-run.json` 顺序编排薄封装动作，防循环依赖并透传退出码 | 维护组合验证入口或排查动作调度时 |
-| [插件检查与打包器 (`plugin-ops`)](.dev-tools/cmd/plugin-ops/README.md) | 批量执行全部独立 Rust 插件的格式检查、严格 Clippy、单测与确定性 ZIP 打包 | 验证全量插件或构建离线安装包时 |
+| [插件检查与打包器 (`plugin-ops`)](.dev-tools/cmd/plugin-ops/README.md) | 批量执行全部独立 Rust 插件的格式检查、严格 Clippy、单测、确定性 ZIP 打包与 Layer-1 发布规格生成 | 验证全量插件、构建离线安装包或准备云端发布规格时 |
+| [插件云端发布驱动 (`plugin-release`)](.dev-tools/cmd/plugin-release/README.md) | 仓内轻量 Layer-2 发布驱动，动态调用 Layer-1 `release-workflows` 执行原子 Release 上传、索引更新与远端复核 | 云端手动发版、预演或排查发布事务时 |
 | [云端 CI 路由器 (`ci-route`)](.dev-tools/cmd/ci-route/README.md) | 将 `verify-all` / `verify-instances` 默认路由云端 CI 并保留 `*-local` 兜底 | 排查云端验证路由或离线兜底时 |
 | [测试数据生成器 (`eucli-testdata`)](.dev-tools/cmd/eucli-testdata/README.md) | 确定性外部目录测试数据生成器（`list` / `generate` / `clean`） | 准备隔离测试数据时 |
 
