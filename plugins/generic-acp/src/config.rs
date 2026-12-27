@@ -264,7 +264,7 @@ pub fn prepare_subprocess_command_with_env(
     let Some(raw_program) = command.first() else {
         return Err("ACP command must not be empty".to_string());
     };
-    let resolved = resolve_executable_with_env(raw_program, path_env, pathext_env)
+    let resolved = resolve_executable_for_platform(raw_program, path_env, pathext_env, is_windows)
         .unwrap_or_else(|| PathBuf::from(raw_program));
     let display_program = resolved.display().to_string();
     let extra_args = command[1..].to_vec();
@@ -314,12 +314,21 @@ pub fn resolve_executable_with_env(
     path_env: Option<&OsStr>,
     pathext_env: Option<&OsStr>,
 ) -> Option<PathBuf> {
+    resolve_executable_for_platform(program, path_env, pathext_env, cfg!(windows))
+}
+
+fn resolve_executable_for_platform(
+    program: &str,
+    path_env: Option<&OsStr>,
+    pathext_env: Option<&OsStr>,
+    is_windows: bool,
+) -> Option<PathBuf> {
     let trimmed = program.trim();
     if trimmed.is_empty() {
         return None;
     }
 
-    let pathext = parse_pathext(pathext_env);
+    let pathext = parse_pathext(pathext_env, is_windows);
     let candidate = Path::new(trimmed);
     let has_separator = trimmed.contains('/') || trimmed.contains('\\') || candidate.is_absolute();
 
@@ -329,7 +338,7 @@ pub fn resolve_executable_with_env(
             .file_name()
             .and_then(OsStr::to_str)
             .unwrap_or(trimmed);
-        return find_in_dir_with_exts(dir, name, &pathext)
+        return find_in_dir_with_exts(dir, name, &pathext, is_windows)
             .or_else(|| candidate.is_file().then(|| candidate.to_path_buf()));
     }
 
@@ -338,15 +347,15 @@ pub fn resolve_executable_with_env(
         if dir.as_os_str().is_empty() {
             continue;
         }
-        if let Some(found) = find_in_dir_with_exts(&dir, trimmed, &pathext) {
+        if let Some(found) = find_in_dir_with_exts(&dir, trimmed, &pathext, is_windows) {
             return Some(found);
         }
     }
     None
 }
 
-fn parse_pathext(pathext_env: Option<&OsStr>) -> Vec<String> {
-    if !cfg!(windows) && pathext_env.is_none() {
+fn parse_pathext(pathext_env: Option<&OsStr>, is_windows: bool) -> Vec<String> {
+    if !is_windows && pathext_env.is_none() {
         return Vec::new();
     }
     let raw = pathext_env
@@ -365,27 +374,35 @@ fn parse_pathext(pathext_env: Option<&OsStr>) -> Vec<String> {
         .collect()
 }
 
-fn find_in_dir_with_exts(dir: &Path, name: &str, pathext: &[String]) -> Option<PathBuf> {
+fn find_in_dir_with_exts(
+    dir: &Path,
+    name: &str,
+    pathext: &[String],
+    is_windows: bool,
+) -> Option<PathBuf> {
     let lower = name.to_ascii_lowercase();
     let has_known_ext = pathext.iter().any(|ext| lower.ends_with(ext.as_str()));
     if pathext.is_empty() || has_known_ext {
         let direct = dir.join(name);
-        return is_usable_executable(&direct).then_some(direct);
+        return is_usable_executable(&direct, is_windows).then_some(direct);
     }
     for ext in pathext {
         let with_ext = dir.join(format!("{name}{ext}"));
-        if is_usable_executable(&with_ext) {
+        if is_usable_executable(&with_ext, is_windows) {
             return Some(with_ext);
         }
     }
     let direct = dir.join(name);
-    is_usable_executable(&direct).then_some(direct)
+    is_usable_executable(&direct, is_windows).then_some(direct)
 }
 
-fn is_usable_executable(path: &Path) -> bool {
+fn is_usable_executable(path: &Path, is_windows: bool) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
+    if is_windows {
+        return meta.is_file();
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -508,10 +525,11 @@ mod tests {
         std::fs::write(&posix_shim, b"#!/bin/sh\n").unwrap();
         std::fs::write(&cmd_shim, b"@echo off\r\n").unwrap();
 
-        let resolved = resolve_executable_with_env(
+        let resolved = resolve_executable_for_platform(
             "my-acp",
             Some(dir.path().as_os_str()),
             Some(OsStr::new(".EXE;.CMD")),
+            true,
         );
         assert_eq!(resolved.as_deref(), Some(cmd_shim.as_path()));
     }
