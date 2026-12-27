@@ -1,0 +1,15 @@
+{
+  "command": "agy",
+  "extraArgs": [],
+  "sandbox": false,
+  "dangerouslySkipPermissions": false,
+  "addDirs": [],
+  "agent": "",
+  "appDataDir": "",
+  "processPerSession": false,
+  "disableTelemetry": false,
+  "defaultModel": "",
+  "systemPromptAppend": "",
+  "autoReview": false,
+  "env": {}
+}

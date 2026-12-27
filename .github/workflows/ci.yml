@@ -39,6 +39,22 @@ jobs:
         with:
           go-version-file: .dev-tools/go.mod
 
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Rust cargo cache (shared across branches)
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "eucli-agent-scheduler-plugins-v1"
+          workspaces: |
+            plugins/antigravity -> target
+            plugins/claude-code -> target
+            plugins/codex -> target
+            plugins/eucli-box -> target
+            plugins/generic-acp -> target
+
       - name: Install golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:

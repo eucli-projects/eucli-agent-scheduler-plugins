@@ -1,0 +1,36 @@
+[package]
+name = "eucli-box-plugin"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "Standalone Central Plugin Protocol v1 bridge connecting directly to eucli-box native HTTP and WebSocket APIs."
+
+[[bin]]
+name = "eucli-box-plugin"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde", "clock"] }
+futures-util = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+axum = { version = "0.8", features = ["ws"] }
+tempfile = "3"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+complexity = { level = "deny", priority = -1 }
+cognitive_complexity = "deny"

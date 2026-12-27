@@ -8,23 +8,34 @@
 
 ## 导航
 
-### 一、产品与开发文档（[文档总索引](docs/README.md)）
+### 一、官方独立插件（[插件总目录](plugins/README.md)）
+
+| 插件 | 对接协议 | 说明 |
+| --- | --- | --- |
+| [Antigravity 原生插件 (`antigravity`)](plugins/antigravity/README.md) | `agy acp --stdio` + `agy models` | 反重力原厂 ACP 与 `_meta.antigravity` 扩展 |
+| [Codex 原生插件 (`codex`)](plugins/codex/README.md) | `codex app-server` JSON-RPC v2 | Codex 线程、中途干预、审批、追问与动态模型发现 |
+| [Claude Code 原生插件 (`claude-code`)](plugins/claude-code/README.md) | `claude -p` 双向 `stream-json` 与控制协议 | Claude Code 流式输出、工具审批、追问、恢复与中途注入 |
+| [通用 ACP 桥接插件 (`generic-acp`)](plugins/generic-acp/README.md) | 标准 ACP v1 stdio | 通用承接任意标准 ACP v1 Agent |
+| [Eucli Box 原生直连插件 (`eucli-box`)](plugins/eucli-box/README.md) | 原生 HTTP / WebSocket 网关 | 直连运行中的 Eucli Box 守护进程与多角色目录 |
+
+### 二、产品与开发文档（[文档总索引](docs/README.md)）
 
 | 文档 | 干嘛的 | 什么时候翻阅 |
 | --- | --- | --- |
 | [开发与打包指南](docs/development.md) | 独立插件目录规范、中央协议要点、本地编译打包与离线导入流程 | 新增、修改或打包任一官方插件时 |
 | [测试与验证说明](docs/testing.md) | 仓库分层验证体系、Rust Clippy/测试入口与云端 CI 路由 | 本地自检、排障或扩展验证原子时 |
 
-### 二、开发工具与治理底座（[开发工具总索引](.dev-tools/README.md)）
+### 三、开发工具与治理底座（[开发工具总索引](.dev-tools/README.md)）
 
 | 模块 / 工具 | 干嘛的 | 什么时候翻阅 |
 | --- | --- | --- |
 | [共享支撑底座 (`common/`)](.dev-tools/common/README.md) | 零依赖公共支撑：自隔离会话、进程树回收、哨兵目录、造数引擎与 CI 路由 | 维护或扩展仓库级验证原子时 |
 | [跨平台动作执行器 (`run-actions`)](.dev-tools/cmd/run-actions/README.md) | 读取 `eucli-run.json` 顺序编排薄封装动作，防循环依赖并透传退出码 | 维护组合验证入口或排查动作调度时 |
+| [插件检查与打包器 (`plugin-ops`)](.dev-tools/cmd/plugin-ops/README.md) | 批量执行全部独立 Rust 插件的格式检查、严格 Clippy、单测与确定性 ZIP 打包 | 验证全量插件或构建离线安装包时 |
 | [云端 CI 路由器 (`ci-route`)](.dev-tools/cmd/ci-route/README.md) | 将 `verify-all` / `verify-instances` 默认路由云端 CI 并保留 `*-local` 兜底 | 排查云端验证路由或离线兜底时 |
 | [测试数据生成器 (`eucli-testdata`)](.dev-tools/cmd/eucli-testdata/README.md) | 确定性外部目录测试数据生成器（`list` / `generate` / `clean`） | 准备隔离测试数据时 |
 
-### 三、独立验证原子
+### 四、独立验证原子
 
 | 验证原子 | 干嘛的 | 覆盖边界 |
 | --- | --- | --- |
@@ -40,7 +51,7 @@
 | [可复现构建验收 (`verify-repro-build`)](.dev-tools/cmd/verify-repro-build/README.md) | 双目录独立缓存核验产物逐字节一致 | 可复现构建校验与工作区零污染 |
 | [性能基准验收 (`verify-benchmark`)](.dev-tools/cmd/verify-benchmark/README.md) | 预热加多轮采样的中位数/P95 性能门禁 | 绝对阈值与基线回归双重门禁 |
 
-### 四、按仓定制占位入口
+### 五、按仓定制占位入口
 
 | 占位入口 | 对应场景 | 处理方式 |
 | --- | --- | --- |

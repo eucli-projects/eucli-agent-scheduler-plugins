@@ -1,5 +1,5 @@
 {
-  "$comment": "eucli-agent-scheduler-plugins 统一动作清单（eucli-run.json）：地基动作 + eucli-test-base@0.8.0 底层独立原子（atom-*）+ 跨平台纯 Go 薄封装（verify-*）；重型验证默认经 ci-route 路由云端 CI 并保留 *-local 本机兜底。",
+  "$comment": "eucli-agent-scheduler-plugins 统一动作清单（eucli-run.json）：地基动作 + eucli-test-base@0.8.0 底层独立原子（atom-*）+ 独立 Rust 插件批量检查/打包（plugin-ops）+ 跨平台纯 Go 薄封装（verify-*）。",
   "actions": {
     "doc-check": "edm check --mode source --strict .",
     "secret-scan": "gitleaks dir --config .gitleaks.toml --redact .",
@@ -11,6 +11,10 @@
     "atom-verify-timeout-baseline": "go -C .dev-tools run ./cmd/verify-timeout-baseline --root ..",
     "atom-test-system": "go -C .dev-tools run ./cmd/verify-test-system --root ..",
     "atom-test-devtools": "go -C .dev-tools test -count=1 ./...",
+    "atom-rust-fmt": "go -C .dev-tools run ./cmd/plugin-ops --root .. fmt-check",
+    "atom-rust-clippy": "go -C .dev-tools run ./cmd/plugin-ops --root .. clippy",
+    "atom-rust-test": "go -C .dev-tools run ./cmd/plugin-ops --root .. test",
+    "pack-plugins": "go -C .dev-tools run ./cmd/plugin-ops --root .. package",
     "atom-verify-isolation": "go -C .dev-tools run ./cmd/verify-isolation --root ..",
     "atom-verify-testdata": "go -C .dev-tools run ./cmd/verify-testdata --root ..",
     "atom-verify-repro-build": "go -C .dev-tools run ./cmd/verify-repro-build --root ..",
@@ -22,8 +26,8 @@
     "atom-verify-build-cache": "go -C .dev-tools run ./cmd/verify-build-cache",
     "atom-verify-path-centralization": "go -C .dev-tools run ./cmd/verify-path-centralization",
     "testdata-list": "go -C .dev-tools run ./cmd/eucli-testdata list",
-    "verify-static": "go -C .dev-tools run ./cmd/run-actions --root .. atom-static-lint atom-secret-scan atom-doc-check atom-verify-ssot atom-verify-lint-baseline atom-verify-timeout-baseline atom-test-system",
-    "verify-unit": "go -C .dev-tools run ./cmd/run-actions --root .. atom-test-devtools",
+    "verify-static": "go -C .dev-tools run ./cmd/run-actions --root .. atom-static-lint atom-secret-scan atom-doc-check atom-verify-ssot atom-verify-lint-baseline atom-verify-timeout-baseline atom-test-system atom-rust-fmt atom-rust-clippy",
+    "verify-unit": "go -C .dev-tools run ./cmd/run-actions --root .. atom-test-devtools atom-rust-test",
     "verify-fast": "go -C .dev-tools run ./cmd/run-actions --root .. verify-static verify-unit",
     "verify-placeholders": "go -C .dev-tools run ./cmd/run-actions --root .. atom-verify-functional atom-verify-data-migration atom-verify-subprocess-safety atom-verify-security-policy atom-verify-build-cache atom-verify-path-centralization",
     "verify-instances": "go -C .dev-tools run ./cmd/ci-route --root .. --action verify-instances --local-action verify-instances-local",
