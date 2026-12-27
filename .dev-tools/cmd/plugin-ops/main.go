@@ -62,9 +62,13 @@ func run(args []string) int {
 	fs := flag.NewFlagSet("plugin-ops", flag.ContinueOnError)
 	root := fs.String("root", ".", "repository root directory")
 	outDir := fs.String("out", "dist/plugins", "output directory for packaged ZIPs (package subcommand)")
-	artifactsDir := fs.String("artifacts", "dist/plugins", "directory of packaged ZIPs (build-index subcommand)")
-	indexPath := fs.String("index", "registry/index.json", "static store catalog JSON path (build-index subcommand)")
-	repoSlug := fs.String("repo", "eucli-projects/eucli-agent-scheduler-plugins", "GitHub owner/repo for release URLs (build-index subcommand)")
+	artifactsDir := fs.String("artifacts", "dist/plugins", "directory of packaged ZIPs (build-index / emit-specs subcommands)")
+	indexPath := fs.String("index", "registry/index.json", "static store catalog JSON path (build-index / emit-specs subcommands)")
+	indexBranch := fs.String("index-branch", "main", "target Git branch for static store index (emit-specs subcommand)")
+	indexRepo := fs.String("index-repo", "", "optional target index GitHub owner/repo (defaults to --repo)")
+	specsDir := fs.String("specs-dir", "", "output directory for Layer-1 release-workflows JSON specs (emit-specs subcommand)")
+	requireTargets := fs.String("require-targets", "", "optional comma-separated os-arch targets required per plugin (emit-specs subcommand)")
+	repoSlug := fs.String("repo", "eucli-projects/eucli-agent-scheduler-plugins", "GitHub owner/repo for release URLs (build-index / emit-specs subcommands)")
 	force := fs.Bool("force", false, "allow overwriting same version in static index")
 	only := fs.String("plugin", "", "optional single plugin directory name under plugins/")
 	if err := fs.Parse(args); err != nil {
@@ -72,7 +76,7 @@ func run(args []string) int {
 		return 2
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "[plugin-ops] usage: plugin-ops [--root <dir>] [--plugin <id>] [--out <dir>] <fmt-check|clippy|test|package|build-index>")
+		fmt.Fprintln(os.Stderr, "[plugin-ops] usage: plugin-ops [--root <dir>] [--plugin <id>] [--out <dir>] <fmt-check|clippy|test|package|build-index|emit-specs>")
 		return 2
 	}
 	subcmd := fs.Arg(0)
@@ -115,6 +119,27 @@ func run(args []string) int {
 			return 1
 		}
 		fmt.Printf("[plugin-ops] UPDATED %s (%d plugins)\n", idxPath, len(crates))
+		return 0
+	case "emit-specs":
+		artDir := resolveUnderRoot(absRoot, *artifactsDir)
+		specOut := strings.TrimSpace(*specsDir)
+		if specOut != "" {
+			specOut = resolveUnderRoot(absRoot, specOut)
+		}
+		emitted, err := emitReleaseSpecs(crates, emitSpecsOptions{
+			ArtifactsDir:   artDir,
+			SpecsDir:       specOut,
+			ReleaseRepo:    *repoSlug,
+			IndexRepo:      *indexRepo,
+			IndexBranch:    *indexBranch,
+			IndexFile:      *indexPath,
+			RequireTargets: parseCommaList(*requireTargets),
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[plugin-ops] emit-specs failed: %v\n", err)
+			return 1
+		}
+		fmt.Printf("[plugin-ops] EMITTED %d Layer-1 publish specs in %s\n", len(emitted), specOut)
 		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "[plugin-ops] unknown subcommand: %s\n", subcmd)

@@ -135,16 +135,27 @@ func loadExistingCatalog(indexPath string) (storeCatalog, error) {
 	return cat, nil
 }
 
-func collectPluginArtifacts(crate pluginCrate, artifactsDir, repoSlug string) ([]storeArtifact, []string, error) {
-	entries, err := os.ReadDir(artifactsDir)
+type discoveredArtifact struct {
+	OS        string
+	Arch      string
+	FileName  string
+	AbsPath   string
+	SHA256    string
+	SizeBytes uint64
+}
+
+func collectPluginArchiveFiles(crate pluginCrate, artifactsDir string) ([]discoveredArtifact, error) {
+	absArtDir, err := filepath.Abs(artifactsDir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read artifacts dir %s: %w", artifactsDir, err)
+		return nil, fmt.Errorf("resolve artifacts dir %s: %w", artifactsDir, err)
+	}
+	entries, err := os.ReadDir(absArtDir)
+	if err != nil {
+		return nil, fmt.Errorf("read artifacts dir %s: %w", absArtDir, err)
 	}
 	prefix := fmt.Sprintf("%s-%s-", crate.Manifest.ID, crate.Manifest.Version)
-	tag := fmt.Sprintf("%s-v%s", crate.Manifest.ID, crate.Manifest.Version)
 
-	var artifacts []storeArtifact
-	var checksumLines []string
+	var found []discoveredArtifact
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -156,39 +167,59 @@ func collectPluginArtifacts(crate pluginCrate, artifactsDir, repoSlug string) ([
 		targetPart := strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".zip")
 		osName, archName, ok := strings.Cut(targetPart, "-")
 		if !ok || osName == "" || archName == "" {
-			return nil, nil, fmt.Errorf("cannot parse os-arch from archive name %q", name)
+			return nil, fmt.Errorf("cannot parse os-arch from archive name %q", name)
 		}
-		fullPath := filepath.Join(artifactsDir, name)
+		fullPath := filepath.Join(absArtDir, name)
 		info, err := os.Stat(fullPath)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if info.Size() <= 0 {
-			return nil, nil, fmt.Errorf("empty archive %s", name)
+			return nil, fmt.Errorf("empty archive %s", name)
 		}
 		sum, err := sha256File(fullPath)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		artifacts = append(artifacts, storeArtifact{
+		found = append(found, discoveredArtifact{
 			OS:        osName,
 			Arch:      archName,
-			URL:       fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", repoSlug, tag, name),
+			FileName:  name,
+			AbsPath:   fullPath,
 			SHA256:    sum,
 			SizeBytes: uint64(info.Size()),
 		})
-		checksumLines = append(checksumLines, fmt.Sprintf("%s  %s", sum, name))
 	}
-	if len(artifacts) == 0 {
-		return nil, nil, fmt.Errorf("no packaged ZIP artifacts found matching %s*.zip in %s", prefix, artifactsDir)
+	if len(found) == 0 {
+		return nil, fmt.Errorf("no packaged ZIP artifacts found matching %s*.zip in %s", prefix, absArtDir)
 	}
-	sort.Slice(artifacts, func(i, j int) bool {
-		if artifacts[i].OS != artifacts[j].OS {
-			return artifacts[i].OS < artifacts[j].OS
+	sort.Slice(found, func(i, j int) bool {
+		if found[i].OS != found[j].OS {
+			return found[i].OS < found[j].OS
 		}
-		return artifacts[i].Arch < artifacts[j].Arch
+		return found[i].Arch < found[j].Arch
 	})
-	sort.Strings(checksumLines)
+	return found, nil
+}
+
+func collectPluginArtifacts(crate pluginCrate, artifactsDir, repoSlug string) ([]storeArtifact, []string, error) {
+	found, err := collectPluginArchiveFiles(crate, artifactsDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	tag := fmt.Sprintf("%s-v%s", crate.Manifest.ID, crate.Manifest.Version)
+	artifacts := make([]storeArtifact, 0, len(found))
+	checksumLines := make([]string, 0, len(found))
+	for _, item := range found {
+		artifacts = append(artifacts, storeArtifact{
+			OS:        item.OS,
+			Arch:      item.Arch,
+			URL:       fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", repoSlug, tag, item.FileName),
+			SHA256:    item.SHA256,
+			SizeBytes: item.SizeBytes,
+		})
+		checksumLines = append(checksumLines, fmt.Sprintf("%s  %s", item.SHA256, item.FileName))
+	}
 	return artifacts, checksumLines, nil
 }
 

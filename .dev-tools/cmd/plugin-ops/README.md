@@ -10,4 +10,5 @@
 - `clippy`：对全部插件执行 `cargo clippy --locked --all-targets -- -D warnings`
 - `test`：对全部插件执行 `cargo test --locked`
 - `package`：以 `--release` 编译每个插件主二进制，校验 `manifest.json`、`upstreamCompatibility` 与 `config.json`，产出固定时间戳与固定顺序的离线安装包 ZIP 及 `SHA256SUMS.txt`
-- `build-index`：聚合多平台离线 ZIP 产物，计算大小与 `SHA-256`，按 `eucli-agent-scheduler` 静态商店目录格式（`schemaVersion = 1`）保留全量历史并原子刷新 `registry/index.json`
+- `emit-specs`：收集多平台离线 ZIP 产物，在外部 `--specs-dir` 生成每插件 `<tag>-SHA256SUMS.txt` 与声明式 Layer-1 `release-workflows` JSON 发布规格（零仓库污染、可选强制校验目标平台集合）
+- `build-index`：按相同 `eucli-agent-scheduler` 静态商店目录格式（`schemaVersion = 1`）离线聚合本地索引快照（用于本地预览与 Schema 对齐回归测试）
