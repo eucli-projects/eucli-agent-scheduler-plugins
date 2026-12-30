@@ -131,12 +131,38 @@ impl PluginConfig {
     }
 }
 
-fn map_permission_policy_to_approval(policy: &str) -> Option<&'static str> {
+pub fn map_permission_policy_to_approval(policy: &str) -> Option<&'static str> {
     match policy.trim().to_ascii_lowercase().as_str() {
-        "auto_approve" | "auto" => Some("never"),
-        "manual" | "auto_approve_reads" | "auto_deny" | "deny_all" => Some("on-request"),
+        "auto_approve" | "auto" | "allow_all" => Some("never"),
+        "manual" | "ask" | "auto_approve_reads" | "auto_deny" | "deny_all" | "deny" => {
+            Some("on-request")
+        }
         _ => None,
     }
+}
+
+pub fn validate_permission_policy(policy: &str) -> Result<String, String> {
+    let normalized = policy.trim().to_ascii_lowercase();
+    if map_permission_policy_to_approval(&normalized).is_none() {
+        return Err(format!(
+            "invalid permission policy '{policy}' (expected manual|auto_approve|auto_approve_reads|deny_all)"
+        ));
+    }
+    Ok(normalized)
+}
+
+pub fn validate_live_approval_policy(value: &str) -> Result<(), String> {
+    if value.trim().is_empty() || !ALLOWED_APPROVAL_POLICIES.contains(&value) {
+        return Err(format!("unsupported approval_policy '{value}'"));
+    }
+    Ok(())
+}
+
+pub fn validate_live_sandbox_mode(value: &str) -> Result<(), String> {
+    if value.trim().is_empty() || !ALLOWED_SANDBOX_MODES.contains(&value) {
+        return Err(format!("unsupported sandbox mode '{value}'"));
+    }
+    Ok(())
 }
 
 fn non_empty_owned(raw: &str) -> Option<String> {

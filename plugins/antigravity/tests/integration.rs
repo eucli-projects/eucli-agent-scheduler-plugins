@@ -141,7 +141,8 @@ fn manifest_and_config_json_are_valid_and_consistent() {
     assert_eq!(manifest["protocolVersion"], 1);
     assert_eq!(manifest["id"], "antigravity");
     assert_eq!(manifest["name"], "Antigravity Native ACP Plugin");
-    assert_eq!(manifest["version"], "0.1.0");
+    assert_eq!(manifest["version"], "0.1.1");
+    assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(manifest["schedulerCompatibility"], ">=0.2.0, <1.0.0");
     assert_eq!(
         manifest["upstreamCompatibility"]["target"],
@@ -295,7 +296,9 @@ async fn hello_ping_session_options_and_error_handling() {
             let effort = options.iter().find(|o| o.id == "effort").unwrap();
             assert_eq!(effort.choices.len(), 6);
             let mode = options.iter().find(|o| o.id == "mode").unwrap();
-            assert_eq!(mode.choices.len(), 3);
+            assert_eq!(mode.choices.len(), 4);
+            assert_eq!(mode.choices[0].value, "default");
+            assert_eq!(mode.choices[0].label, "Default");
             let sandbox = options.iter().find(|o| o.id == "sandbox").unwrap();
             assert_eq!(sandbox.default_value, Some(json!(true)));
             let auto_review = options.iter().find(|o| o.id == "auto_review").unwrap();
@@ -541,7 +544,10 @@ async fn session_open_streaming_multimodal_meta_and_close() {
         }
     }
 
-    assert!(saw_commands_notice);
+    assert!(
+        !saw_commands_notice,
+        "available_commands_update must not emit chat Notice spam"
+    );
     assert!(saw_thought);
     assert!(saw_plan);
     assert!(saw_tool_started);
@@ -1178,4 +1184,194 @@ async fn untested_upstream_version_emits_soft_warning_and_never_blocks() {
     assert_eq!(reply, "echo:hello-untested");
 
     harness.stop_and_wait().await;
+}
+
+#[tokio::test]
+async fn session_update_applies_live_options_policy_and_rejects_sandbox_change() {
+    let dir = tempdir().unwrap();
+    let trace_file = dir.path().join("update-trace.jsonl");
+    let mut harness = PluginHarness::spawn().await;
+    harness
+        .handshake(BTreeMap::from([
+            ("command".into(), json!(mock_agy_bin())),
+            (
+                "env".into(),
+                json!({ "MOCK_AGY_TRACE_FILE": trace_file.display().to_string() }),
+            ),
+        ]))
+        .await;
+
+    harness
+        .send(HostMessage::SessionOpen {
+            request_id: "open-upd".into(),
+            session_id: "s-upd".into(),
+            mode: SessionOpenMode::New,
+            external_session_id: None,
+            cwd: dir.path().display().to_string(),
+            options: BTreeMap::from([
+                ("sandbox".into(), json!(false)),
+                ("auto_review".into(), json!(false)),
+            ]),
+            env: BTreeMap::new(),
+            permission_policy: "manual".into(),
+            plugin_config: BTreeMap::new(),
+        })
+        .await;
+    assert!(matches!(
+        harness.recv().await,
+        PluginMessage::SessionOpened { error: None, .. }
+    ));
+
+    // Live mid-session update: model, effort, mode, auto_review, and permission_policy
+    harness
+        .send(HostMessage::SessionUpdate {
+            request_id: "upd-1".into(),
+            session_id: "s-upd".into(),
+            options: BTreeMap::from([
+                ("model".into(), json!("claude-opus-5-5-high")),
+                ("effort".into(), json!("xhigh")),
+                ("mode".into(), json!("default")),
+                ("auto_review".into(), json!(true)),
+            ]),
+            permission_policy: Some("auto_approve".into()),
+        })
+        .await;
+    match harness.recv().await {
+        PluginMessage::SessionUpdated {
+            request_id,
+            session_id,
+            applied_options,
+            options,
+            error,
+        } => {
+            assert_eq!(request_id, "upd-1");
+            assert_eq!(session_id, "s-upd");
+            assert_eq!(error, None);
+            assert_eq!(
+                applied_options.get("model"),
+                Some(&json!("claude-opus-5-5-high"))
+            );
+            assert_eq!(applied_options.get("effort"), Some(&json!("xhigh")));
+            assert_eq!(applied_options.get("mode"), Some(&json!("default")));
+            assert_eq!(applied_options.get("auto_review"), Some(&json!(true)));
+            let model_opt = options.iter().find(|o| o.id == "model").unwrap();
+            assert_eq!(model_opt.current_value, Some(json!("claude-opus-5-5-high")));
+            let mode_opt = options.iter().find(|o| o.id == "mode").unwrap();
+            assert_eq!(mode_opt.current_value, Some(json!("default")));
+            let review_opt = options.iter().find(|o| o.id == "auto_review").unwrap();
+            assert_eq!(review_opt.current_value, Some(json!(true)));
+        }
+        other => panic!("expected SessionUpdated, got {other:?}"),
+    }
+
+    // Verify permission_policy switched live to auto_approve and autoReview meta is sent
+    harness
+        .send(HostMessage::Prompt {
+            request_id: "p-upd-perm".into(),
+            session_id: "s-upd".into(),
+            turn: 1,
+            blocks: vec![WireContentBlock::Text {
+                text: "TRIGGER_PERMISSION".into(),
+            }],
+        })
+        .await;
+    let mut perm_out = String::new();
+    loop {
+        match harness.recv().await {
+            PluginMessage::PermissionRequest { .. } => {
+                panic!("auto_approve after session_update must not prompt host");
+            }
+            PluginMessage::Event {
+                body: WireEventBody::MessageDelta { text },
+                ..
+            } => perm_out.push_str(&text),
+            PluginMessage::Event { .. } => {}
+            PluginMessage::TurnCompleted {
+                stop_reason, error, ..
+            } => {
+                assert_eq!(stop_reason, "end_turn");
+                assert_eq!(error, None);
+                break;
+            }
+            other => panic!("unexpected message after live policy update: {other:?}"),
+        }
+    }
+    assert_eq!(perm_out, "perm:selected:allow_once");
+
+    // Reject changing spawn-only sandbox flag mid-session
+    harness
+        .send(HostMessage::SessionUpdate {
+            request_id: "upd-sandbox".into(),
+            session_id: "s-upd".into(),
+            options: BTreeMap::from([("sandbox".into(), json!(true))]),
+            permission_policy: None,
+        })
+        .await;
+    match harness.recv().await {
+        PluginMessage::SessionUpdated {
+            request_id, error, ..
+        } => {
+            assert_eq!(request_id, "upd-sandbox");
+            let err = error.expect("expected sandbox change error");
+            assert!(
+                err.contains("sandbox") && err.contains("starting a session"),
+                "unexpected error: {err}"
+            );
+        }
+        other => panic!("expected SessionUpdated error, got {other:?}"),
+    }
+
+    // Reject invalid permission_policy and unknown session
+    harness
+        .send(HostMessage::SessionUpdate {
+            request_id: "upd-bad-pol".into(),
+            session_id: "s-upd".into(),
+            options: BTreeMap::new(),
+            permission_policy: Some("bogus".into()),
+        })
+        .await;
+    match harness.recv().await {
+        PluginMessage::SessionUpdated {
+            request_id, error, ..
+        } => {
+            assert_eq!(request_id, "upd-bad-pol");
+            assert!(error.is_some());
+        }
+        other => panic!("expected SessionUpdated error, got {other:?}"),
+    }
+
+    harness
+        .send(HostMessage::SessionUpdate {
+            request_id: "upd-missing".into(),
+            session_id: "no-such-session".into(),
+            options: BTreeMap::new(),
+            permission_policy: None,
+        })
+        .await;
+    match harness.recv().await {
+        PluginMessage::SessionUpdated {
+            request_id, error, ..
+        } => {
+            assert_eq!(request_id, "upd-missing");
+            assert!(error.unwrap_or_default().contains("not open"));
+        }
+        other => panic!("expected SessionUpdated missing-session error, got {other:?}"),
+    }
+
+    harness.stop_and_wait().await;
+
+    let trace = read_trace(&trace_file);
+    assert!(trace.iter().any(|e| {
+        e["method"] == "session/set_config_option"
+            && e["params"]["configId"] == "model"
+            && e["params"]["value"] == "claude-opus-5-5-high"
+    }));
+    let prompt_req = trace
+        .iter()
+        .find(|e| e["method"] == "session/prompt")
+        .unwrap();
+    assert_eq!(
+        prompt_req["params"]["_meta"]["antigravity"]["autoReview"],
+        true
+    );
 }

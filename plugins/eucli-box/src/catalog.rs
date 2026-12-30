@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::box_client::BoxClient;
 use crate::box_types::{
     BoxCapabilities, BoxCapabilityOption, BoxModelCoordinate, BoxModelGroup, BoxProvider,
-    BoxRoleSummary, BoxWorkspace,
+    BoxRoleSummary, BoxUpdateSessionSettingsRequest, BoxWorkspace,
 };
 use crate::protocol::{WireOptionChoice, WireOptionDescriptor};
 
@@ -343,6 +343,98 @@ pub fn resolve_requested_options(
         explicit_model,
         thought_level,
         permission_mode,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedSessionUpdate {
+    pub patch: BoxUpdateSessionSettingsRequest,
+    pub has_settings_patch: bool,
+    pub applied_options: BTreeMap<String, Value>,
+}
+
+pub fn resolve_session_update_options(
+    snapshot: &BoxCatalogSnapshot,
+    current_role_id: &str,
+    requested: &BTreeMap<String, Value>,
+) -> Result<ResolvedSessionUpdate, String> {
+    let mut patch = BoxUpdateSessionSettingsRequest {
+        stream_enabled: Some(true),
+        ..BoxUpdateSessionSettingsRequest::default()
+    };
+    let mut has_settings_patch = false;
+    let mut applied_options = BTreeMap::new();
+    let mut seen_thought: Option<String> = None;
+
+    for (key, value) in requested {
+        let raw = value
+            .as_str()
+            .ok_or_else(|| format!("session option '{key}' must be a string"))?
+            .trim()
+            .to_string();
+        if raw.is_empty() {
+            return Err(format!("session option '{key}' must not be empty"));
+        }
+        match key.as_str() {
+            OPTION_ID_ROLE | "mode" => {
+                if raw != current_role_id {
+                    return Err("option 'role' cannot be changed mid-session in eucli-box".into());
+                }
+            }
+            OPTION_ID_MODEL => {
+                let parsed = parse_model_choice_value(&raw, snapshot)?;
+                patch.model_override = Some(parsed.unwrap_or(BoxModelCoordinate {
+                    kind: String::new(),
+                    group_id: String::new(),
+                    provider_id: String::new(),
+                    provider_name: String::new(),
+                    model_id: String::new(),
+                }));
+                has_settings_patch = true;
+            }
+            OPTION_ID_THOUGHT_LEVEL | "effort" => {
+                let valid = CANONICAL_THOUGHT_LEVELS
+                    .iter()
+                    .any(|(code, _)| *code == raw);
+                if !valid {
+                    return Err(format!(
+                        "invalid thought_level '{raw}' (expected one of: auto, low, medium, high, xhigh, max)"
+                    ));
+                }
+                if let Some(prev) = &seen_thought
+                    && prev != &raw
+                {
+                    return Err("conflicting values for 'thought_level' and 'effort'".into());
+                }
+                seen_thought = Some(raw.clone());
+                patch.reasoning_effort = Some(raw.clone());
+                has_settings_patch = true;
+            }
+            OPTION_ID_PERMISSION_MODE => {
+                let valid = CANONICAL_PERMISSION_MODES
+                    .iter()
+                    .any(|(code, _)| *code == raw);
+                if !valid {
+                    return Err(format!(
+                        "invalid permission_mode '{raw}' (expected one of: strict, standard, auto)"
+                    ));
+                }
+                patch.permission_mode = Some(raw.clone());
+                has_settings_patch = true;
+            }
+            other => {
+                return Err(format!(
+                    "unsupported session option '{other}' for eucli-box"
+                ));
+            }
+        }
+        applied_options.insert(key.clone(), Value::String(raw));
+    }
+
+    Ok(ResolvedSessionUpdate {
+        patch,
+        has_settings_patch,
+        applied_options,
     })
 }
 

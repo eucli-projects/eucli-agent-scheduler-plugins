@@ -242,6 +242,15 @@ impl HostDispatcher {
                 self.on_session_close(request_id, session_id);
                 None
             }
+            HostMessage::SessionUpdate {
+                request_id,
+                session_id,
+                options,
+                permission_policy,
+            } => {
+                self.on_session_update(request_id, session_id, options, permission_policy);
+                None
+            }
             HostMessage::Prompt {
                 request_id,
                 session_id,
@@ -493,6 +502,41 @@ impl HostDispatcher {
             permission_policy,
             plugin_config: merged_cfg,
         })
+    }
+
+    fn on_session_update(
+        &mut self,
+        request_id: String,
+        session_id: String,
+        options: BTreeMap<String, Value>,
+        permission_policy: Option<String>,
+    ) {
+        let dead = self
+            .sessions
+            .get(&session_id)
+            .is_some_and(|h| h.cmd_tx.is_closed());
+        if dead {
+            self.sessions.remove(&session_id);
+        }
+        if let Some(handle) = self.sessions.get(&session_id)
+            && handle
+                .cmd_tx
+                .send(SessionCommand::Update {
+                    request_id: request_id.clone(),
+                    options,
+                    permission_policy,
+                })
+                .is_ok()
+        {
+            return;
+        }
+        self.send(PluginMessage::SessionUpdated {
+            request_id,
+            session_id: session_id.clone(),
+            applied_options: BTreeMap::new(),
+            options: Vec::new(),
+            error: Some(format!("session '{session_id}' is not open")),
+        });
     }
 
     fn on_session_close(&mut self, request_id: String, session_id: String) {

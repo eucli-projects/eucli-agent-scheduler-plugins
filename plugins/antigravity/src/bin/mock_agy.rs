@@ -129,6 +129,7 @@ impl MockState {
                 "type": "select",
                 "currentValue": self.mode,
                 "options": [
+                    { "value": "default", "name": "Default" },
                     { "value": "accept-edits", "name": "Accept Edits" },
                     { "value": "auto", "name": "Auto" },
                     { "value": "plan", "name": "Plan" }

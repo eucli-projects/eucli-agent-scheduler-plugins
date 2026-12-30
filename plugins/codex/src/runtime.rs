@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Mutex, mpsc};
 
@@ -15,11 +15,9 @@ use crate::protocol::{
 };
 use crate::rpc::RpcClient;
 use crate::session::{
-    OpenSessionRequest, SessionCommand, SessionHandle, evaluate_upstream_compat, handshake_codex,
-    open_session,
+    OpenSessionRequest, SessionCommand, SessionHandle, evaluate_upstream_compat, fetch_model_list,
+    handshake_codex, open_session,
 };
-
-const MAX_MODEL_LIST_PAGES: usize = 20;
 
 type SessionMap = Arc<Mutex<HashMap<String, SessionHandle>>>;
 
@@ -154,6 +152,15 @@ impl HostDispatcher {
                 session_id,
                 ..
             } => self.handle_session_close(request_id, session_id).await,
+            HostMessage::SessionUpdate {
+                request_id,
+                session_id,
+                options,
+                permission_policy,
+            } => {
+                self.handle_session_update(request_id, session_id, options, permission_policy)
+                    .await;
+            }
             HostMessage::Prompt {
                 request_id,
                 session_id,
@@ -338,7 +345,7 @@ impl HostDispatcher {
                             session_id: req.session_id,
                             external_session_id: Some(opened.external_session_id),
                             applied_options: opened.applied_options,
-                            options: Vec::new(),
+                            options: opened.options,
                             error: None,
                         },
                         notice,
@@ -361,6 +368,34 @@ impl HostDispatcher {
                 let _ = host_tx.send(PluginEnvelope::new(notice));
             }
         });
+    }
+
+    async fn handle_session_update(
+        &self,
+        request_id: String,
+        session_id: String,
+        options: BTreeMap<String, Value>,
+        permission_policy: Option<String>,
+    ) {
+        let ok = self
+            .send_session_cmd(
+                &session_id,
+                SessionCommand::Update {
+                    request_id: request_id.clone(),
+                    options,
+                    permission_policy,
+                },
+            )
+            .await;
+        if !ok {
+            self.send(PluginMessage::SessionUpdated {
+                request_id,
+                session_id: session_id.clone(),
+                applied_options: BTreeMap::new(),
+                options: Vec::new(),
+                error: Some(format!("session '{session_id}' is not open")),
+            });
+        }
     }
 
     async fn handle_session_close(&self, request_id: String, session_id: String) {
@@ -480,30 +515,7 @@ async fn probe_session_options(
     let probe_res = async {
         let init_resp = handshake_codex(&rpc).await.map_err(|e| e.to_string())?;
         let _ = evaluate_upstream_compat(&init_resp);
-        let mut models = Vec::new();
-        let mut cursor: Option<String> = None;
-
-        for _ in 0..MAX_MODEL_LIST_PAGES {
-            let params = match &cursor {
-                Some(c) => json!({ "cursor": c }),
-                None => json!({}),
-            };
-            let resp = rpc
-                .request("model/list", params)
-                .await
-                .map_err(|e| e.to_string())?;
-            if let Some(arr) = resp.get("data").and_then(Value::as_array) {
-                models.extend(arr.iter().cloned());
-            }
-            cursor = resp
-                .get("nextCursor")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            if cursor.is_none() {
-                break;
-            }
-        }
+        let models = fetch_model_list(&rpc).await.map_err(|e| e.to_string())?;
         Ok::<_, String>(build_option_descriptors(&models, cfg))
     }
     .await;

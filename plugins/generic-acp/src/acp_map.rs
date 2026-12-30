@@ -12,6 +12,13 @@ use crate::protocol::{
 /// Maximum byte length of captured tool output before UTF-8 safe truncation.
 pub const OUTPUT_LIMIT: usize = 16 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionDispatchKind {
+    ConfigOption,
+    LegacyMode,
+    LegacyModel,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcpConfigOption {
     pub id: String,
@@ -21,7 +28,7 @@ pub struct AcpConfigOption {
     pub option_type: String,
     pub choices: Vec<(String, String, Option<String>)>,
     pub current: String,
-    pub legacy_mode: bool,
+    pub dispatch: OptionDispatchKind,
 }
 
 impl AcpConfigOption {
@@ -85,39 +92,87 @@ pub fn parse_config_options(result: &Value) -> Vec<AcpConfigOption> {
         .map(|list| list.iter().filter_map(parse_single_config_option).collect())
         .unwrap_or_default();
 
+    append_legacy_mode_option(result, &mut options);
+    append_legacy_model_option(result, &mut options);
+    options
+}
+
+fn append_legacy_mode_option(result: &Value, options: &mut Vec<AcpConfigOption>) {
     let has_mode = options
         .iter()
         .any(|opt| opt.id == "mode" || opt.category.as_deref() == Some("mode"));
-    if !has_mode && let Some(modes) = result.get("modes") {
-        let choices: Vec<(String, String, Option<String>)> = modes
-            .get("availableModes")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|mode| {
-                let id = str_at(mode, "id")?.to_string();
-                let name = str_at(mode, "name").unwrap_or(&id).to_string();
-                let desc = str_at(mode, "description").map(str::to_string);
-                Some((id, name, desc))
-            })
-            .collect();
-        if !choices.is_empty() {
-            options.push(AcpConfigOption {
-                id: "mode".into(),
-                name: "Mode".into(),
-                description: None,
-                category: Some("mode".into()),
-                option_type: "select".into(),
-                choices,
-                current: str_at(modes, "currentModeId")
-                    .unwrap_or_default()
-                    .to_string(),
-                legacy_mode: true,
-            });
-        }
+    if has_mode {
+        return;
     }
+    let Some(modes) = result.get("modes") else {
+        return;
+    };
+    let choices: Vec<(String, String, Option<String>)> = modes
+        .get("availableModes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|mode| {
+            let id = str_at(mode, "id")?.to_string();
+            let name = str_at(mode, "name").unwrap_or(&id).to_string();
+            let desc = str_at(mode, "description").map(str::to_string);
+            Some((id, name, desc))
+        })
+        .collect();
+    if !choices.is_empty() {
+        options.push(AcpConfigOption {
+            id: "mode".into(),
+            name: "Mode".into(),
+            description: None,
+            category: Some("mode".into()),
+            option_type: "select".into(),
+            choices,
+            current: str_at(modes, "currentModeId")
+                .unwrap_or_default()
+                .to_string(),
+            dispatch: OptionDispatchKind::LegacyMode,
+        });
+    }
+}
 
-    options
+fn append_legacy_model_option(result: &Value, options: &mut Vec<AcpConfigOption>) {
+    let has_model = options
+        .iter()
+        .any(|opt| opt.id == "model" || opt.category.as_deref() == Some("model"));
+    if has_model {
+        return;
+    }
+    let Some(models) = result.get("models") else {
+        return;
+    };
+    let choices: Vec<(String, String, Option<String>)> = models
+        .get("availableModels")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let id = str_at(item, "modelId")
+                .or_else(|| str_at(item, "id"))?
+                .to_string();
+            let name = str_at(item, "name").unwrap_or(&id).to_string();
+            let desc = str_at(item, "description").map(str::to_string);
+            Some((id, name, desc))
+        })
+        .collect();
+    if !choices.is_empty() {
+        options.push(AcpConfigOption {
+            id: "model".into(),
+            name: "Model".into(),
+            description: None,
+            category: Some("model".into()),
+            option_type: "select".into(),
+            choices,
+            current: str_at(models, "currentModelId")
+                .unwrap_or_default()
+                .to_string(),
+            dispatch: OptionDispatchKind::LegacyModel,
+        });
+    }
 }
 
 fn parse_single_config_option(value: &Value) -> Option<AcpConfigOption> {
@@ -141,7 +196,7 @@ fn parse_single_config_option(value: &Value) -> Option<AcpConfigOption> {
                 option_type: "boolean".into(),
                 choices: Vec::new(),
                 current,
-                legacy_mode: false,
+                dispatch: OptionDispatchKind::ConfigOption,
             })
         }
         _ => {
@@ -178,7 +233,7 @@ fn parse_single_config_option(value: &Value) -> Option<AcpConfigOption> {
                 option_type: option_type.into(),
                 choices,
                 current,
-                legacy_mode: false,
+                dispatch: OptionDispatchKind::ConfigOption,
             })
         }
     }
@@ -330,23 +385,7 @@ pub fn map_session_update(update: &Value) -> Vec<WireEventBody> {
                 vec![WireEventBody::OptionsUpdated { options }]
             }
         }
-        "available_commands_update" => {
-            let names: Vec<&str> = update
-                .get("availableCommands")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|cmd| str_at(cmd, "name"))
-                .collect();
-            vec![WireEventBody::Notice {
-                level: "info".into(),
-                message: if names.is_empty() {
-                    "available commands updated".into()
-                } else {
-                    format!("available commands: {}", names.join(", "))
-                },
-            }]
-        }
+        "available_commands_update" => Vec::new(),
         "notice" => {
             let message = str_at(update, "message")
                 .or_else(|| str_at(update, "text"))
@@ -712,5 +751,26 @@ mod tests {
             pick_permission_option(&[], &opts, true).as_deref(),
             Some("allow_once")
         );
+    }
+
+    #[test]
+    fn suppresses_available_commands_update_and_parses_legacy_models() {
+        let cmds = json!({
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": [{ "name": "help" }, { "name": "plan" }]
+        });
+        assert!(map_session_update(&cmds).is_empty());
+
+        let legacy = json!({
+            "models": {
+                "currentModelId": "m1",
+                "availableModels": [{ "modelId": "m1", "name": "Model 1" }]
+            }
+        });
+        let opts = parse_config_options(&legacy);
+        assert_eq!(opts.len(), 1);
+        assert_eq!(opts[0].id, "model");
+        assert_eq!(opts[0].dispatch, OptionDispatchKind::LegacyModel);
+        assert_eq!(opts[0].current, "m1");
     }
 }

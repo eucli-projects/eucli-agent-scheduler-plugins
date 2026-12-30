@@ -336,6 +336,14 @@ pub enum HostMessage {
         #[serde(default)]
         plugin_config: BTreeMap<String, Value>,
     },
+    SessionUpdate {
+        request_id: String,
+        session_id: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        options: BTreeMap<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permission_policy: Option<String>,
+    },
     SessionClose {
         request_id: String,
         session_id: String,
@@ -428,6 +436,16 @@ pub enum PluginMessage {
         session_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         external_session_id: Option<String>,
+        #[serde(default)]
+        applied_options: BTreeMap<String, Value>,
+        #[serde(default)]
+        options: Vec<WireOptionDescriptor>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    SessionUpdated {
+        request_id: String,
+        session_id: String,
         #[serde(default)]
         applied_options: BTreeMap<String, Value>,
         #[serde(default)]
@@ -596,6 +614,30 @@ mod tests {
         let raw_plugin = encode_plugin_line(&plugin).unwrap();
         assert!(raw_plugin.contains(r#""toolKind":"execute""#));
         assert_eq!(decode_plugin_line(&raw_plugin).unwrap(), plugin);
+
+        let update = HostEnvelope::new(HostMessage::SessionUpdate {
+            request_id: "upd-1".into(),
+            session_id: "s1".into(),
+            options: BTreeMap::from([("model".into(), serde_json::json!("claude-opus-4-6"))]),
+            permission_policy: Some("auto_approve".into()),
+        });
+        let raw_upd = encode_host_line(&update).unwrap();
+        assert!(raw_upd.contains(r#""type":"session_update""#));
+        assert_eq!(decode_host_line(&raw_upd).unwrap(), update);
+
+        let updated = PluginEnvelope::new(PluginMessage::SessionUpdated {
+            request_id: "upd-1".into(),
+            session_id: "s1".into(),
+            applied_options: BTreeMap::from([(
+                "model".into(),
+                serde_json::json!("claude-opus-4-6"),
+            )]),
+            options: Vec::new(),
+            error: None,
+        });
+        let raw_updated = encode_plugin_line(&updated).unwrap();
+        assert!(raw_updated.contains(r#""type":"session_updated""#));
+        assert_eq!(decode_plugin_line(&raw_updated).unwrap(), updated);
 
         assert!(matches!(
             decode_host_line(r#"{"protocolVersion":2,"type":"ping","sequence":1}"#),

@@ -9,13 +9,16 @@ use crate::acp::{
     ACP_CLOSE_TIMEOUT, AcpCallError, AcpChannels, AcpRpc, IncomingAgentNotification,
     IncomingAgentRequest, JSONRPC_METHOD_NOT_FOUND,
 };
-use crate::config::PermissionPolicy;
+use crate::config::{AntigravityConfig, PermissionPolicy};
 use crate::mapper::{self, AcpCapabilities, AcpConfigOption, OUTPUT_LIMIT};
 use crate::protocol::{
-    PluginEnvelope, PluginMessage, WireContentBlock, WireEventBody, WirePermissionOption,
+    PluginEnvelope, PluginMessage, WireContentBlock, WireEventBody, WireOptionDescriptor,
+    WirePermissionOption,
 };
 use crate::session::SessionCommand;
-use crate::session::handshake::SessionRuntimeSettings;
+use crate::session::handshake::{
+    SessionRuntimeSettings, apply_acp_option_value, option_value_to_string,
+};
 
 type PromptFuture = Pin<Box<dyn Future<Output = Result<Value, AcpCallError>> + Send>>;
 
@@ -37,6 +40,7 @@ pub(super) struct SessionDriver {
     acp_session_id: String,
     caps: AcpCapabilities,
     policy: PermissionPolicy,
+    plugin_config: AntigravityConfig,
     settings: SessionRuntimeSettings,
     options: Vec<AcpConfigOption>,
     rpc: AcpRpc,
@@ -55,6 +59,7 @@ pub(super) struct SessionDriverInit {
     pub acp_session_id: String,
     pub caps: AcpCapabilities,
     pub policy: PermissionPolicy,
+    pub plugin_config: AntigravityConfig,
     pub settings: SessionRuntimeSettings,
     pub options: Vec<AcpConfigOption>,
     pub rpc: AcpRpc,
@@ -70,6 +75,7 @@ impl SessionDriver {
             acp_session_id: init.acp_session_id,
             caps: init.caps,
             policy: init.policy,
+            plugin_config: init.plugin_config,
             settings: init.settings,
             options: init.options,
             rpc: init.rpc,
@@ -132,6 +138,14 @@ impl SessionDriver {
                             self.handle_close(done).await;
                             return;
                         }
+                        Some(SessionCommand::Update {
+                            request_id,
+                            options,
+                            permission_policy,
+                        }) => {
+                            self.handle_update(request_id, options, permission_policy)
+                                .await;
+                        }
                         Some(cmd) => self.on_command(cmd),
                     }
                 }
@@ -178,8 +192,163 @@ impl SessionDriver {
                 allow,
                 option_id,
             } => self.answer_permission(request_id, allow, option_id),
-            SessionCommand::Close { .. } => {}
+            SessionCommand::Update { .. } | SessionCommand::Close { .. } => {}
         }
+    }
+
+    fn current_wire_options(&self) -> Vec<WireOptionDescriptor> {
+        mapper::merge_wire_options(
+            &self.options,
+            &self.plugin_config,
+            self.settings.sandbox_active,
+            self.settings.auto_review_active,
+        )
+    }
+
+    async fn handle_update(
+        &mut self,
+        request_id: String,
+        options: BTreeMap<String, Value>,
+        permission_policy: Option<String>,
+    ) {
+        let parsed_policy = match permission_policy {
+            Some(raw) => match PermissionPolicy::parse(&raw) {
+                Ok(policy) => Some(policy),
+                Err(err) => {
+                    self.send_update_error(request_id, BTreeMap::new(), err.to_string());
+                    return;
+                }
+            },
+            None => None,
+        };
+
+        if let Err(err) = self.validate_update_options(&options) {
+            self.send_update_error(request_id, BTreeMap::new(), err);
+            return;
+        }
+
+        if let Some(policy) = parsed_policy {
+            self.policy = policy;
+        }
+
+        let mut applied_options = BTreeMap::new();
+        for (key, raw_val) in &options {
+            if let Err(err) = self
+                .apply_single_update_option(key, raw_val, &mut applied_options)
+                .await
+            {
+                self.send_update_error(request_id, applied_options, err);
+                return;
+            }
+        }
+
+        self.send(PluginMessage::SessionUpdated {
+            request_id,
+            session_id: self.session_id.clone(),
+            applied_options,
+            options: self.current_wire_options(),
+            error: None,
+        });
+    }
+
+    fn validate_update_options(&self, options: &BTreeMap<String, Value>) -> Result<(), String> {
+        for (key, raw_val) in options {
+            match key.as_str() {
+                "sandbox" => {
+                    let flag = raw_val
+                        .as_bool()
+                        .ok_or_else(|| "session option 'sandbox' must be a boolean".to_string())?;
+                    if flag != self.settings.sandbox_active {
+                        return Err(
+                            "option 'sandbox' can only be configured when starting a session"
+                                .to_string(),
+                        );
+                    }
+                }
+                "auto_review" => {
+                    if !raw_val.is_boolean() {
+                        return Err("session option 'auto_review' must be a boolean".to_string());
+                    }
+                }
+                "systemPromptAppend" => {
+                    if !raw_val.is_string() && !raw_val.is_null() {
+                        return Err(
+                            "session option 'systemPromptAppend' must be a string".to_string()
+                        );
+                    }
+                }
+                _ => {
+                    let _ = option_value_to_string(key, raw_val)?;
+                    if mapper::find_acp_option(&self.options, key).is_none() {
+                        return Err(format!(
+                            "Antigravity session offers no option matching '{key}'"
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn apply_single_update_option(
+        &mut self,
+        key: &str,
+        raw_val: &Value,
+        applied: &mut BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        match key {
+            "sandbox" => {
+                applied.insert(key.to_string(), Value::Bool(self.settings.sandbox_active));
+                Ok(())
+            }
+            "auto_review" => {
+                let flag = raw_val
+                    .as_bool()
+                    .unwrap_or(self.settings.auto_review_active);
+                self.settings.auto_review_active = flag;
+                self.settings.auto_review_meta = Some(flag);
+                applied.insert(key.to_string(), Value::Bool(flag));
+                Ok(())
+            }
+            "systemPromptAppend" => {
+                let next = raw_val
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                self.settings.system_prompt_append = next;
+                applied.insert(key.to_string(), raw_val.clone());
+                Ok(())
+            }
+            _ => {
+                apply_acp_option_value(
+                    &self.rpc,
+                    &self.acp_session_id,
+                    key,
+                    raw_val,
+                    &mut self.options,
+                    true,
+                )
+                .await?;
+                applied.insert(key.to_string(), raw_val.clone());
+                Ok(())
+            }
+        }
+    }
+
+    fn send_update_error(
+        &self,
+        request_id: String,
+        applied_options: BTreeMap<String, Value>,
+        error: String,
+    ) {
+        self.send(PluginMessage::SessionUpdated {
+            request_id,
+            session_id: self.session_id.clone(),
+            applied_options,
+            options: self.current_wire_options(),
+            error: Some(error),
+        });
     }
 
     fn start_prompt(&mut self, request_id: String, turn: u64, blocks: Vec<WireContentBlock>) {

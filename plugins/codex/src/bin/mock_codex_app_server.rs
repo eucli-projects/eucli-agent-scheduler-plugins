@@ -306,6 +306,32 @@ fn handle_turn_start(state: &mut MockState, out: &mut impl Write, id: &Value, pa
     );
 
     let text = first_text_input(params);
+    if text.contains("SCENARIO:ECHO_TURN_PARAMS") {
+        let model = params["model"].as_str().unwrap_or("");
+        let effort = params["effort"].as_str().unwrap_or("");
+        let approval = params["approvalPolicy"].as_str().unwrap_or("");
+        let sandbox = params
+            .pointer("/sandboxPolicy/type")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        send_notification(
+            out,
+            "item/agentMessage/delta",
+            json!({
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "itemId": "msg-params",
+                "delta": format!("model={model}|effort={effort}|approval={approval}|sandbox={sandbox}")
+            }),
+        );
+        send_notification(
+            out,
+            "turn/completed",
+            json!({ "threadId": thread_id, "turn": { "id": turn_id, "status": "completed", "items": [] } }),
+        );
+        state.active_turn_id = None;
+        return;
+    }
     if text.contains("SCENARIO:STEER") {
         state.waiting_steer = true;
         send_notification(

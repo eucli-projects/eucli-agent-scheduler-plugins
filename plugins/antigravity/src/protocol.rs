@@ -325,6 +325,14 @@ pub enum HostMessage {
         #[serde(default)]
         plugin_config: BTreeMap<String, Value>,
     },
+    SessionUpdate {
+        request_id: String,
+        session_id: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        options: BTreeMap<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permission_policy: Option<String>,
+    },
     SessionClose {
         request_id: String,
         session_id: String,
@@ -417,6 +425,16 @@ pub enum PluginMessage {
         session_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         external_session_id: Option<String>,
+        #[serde(default)]
+        applied_options: BTreeMap<String, Value>,
+        #[serde(default)]
+        options: Vec<WireOptionDescriptor>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    SessionUpdated {
+        request_id: String,
+        session_id: String,
         #[serde(default)]
         applied_options: BTreeMap<String, Value>,
         #[serde(default)]
@@ -589,6 +607,29 @@ mod tests {
         assert!(encoded_ready.contains(r#""multimodalImage":true"#));
         assert!(encoded_ready.contains(r#""steering":false"#));
         assert_eq!(decode_plugin_line(&encoded_ready).unwrap(), ready);
+
+        let update = HostEnvelope::new(HostMessage::SessionUpdate {
+            request_id: "upd-1".into(),
+            session_id: "s1".into(),
+            options: BTreeMap::from([("model".into(), json!("gemini-4-neon-high"))]),
+            permission_policy: Some("auto_approve".into()),
+        });
+        let encoded_update = encode_host_line(&update).unwrap();
+        assert!(encoded_update.contains(r#""type":"session_update""#));
+        assert!(encoded_update.contains(r#""permissionPolicy":"auto_approve""#));
+        assert_eq!(decode_host_line(&encoded_update).unwrap(), update);
+
+        let updated = PluginEnvelope::new(PluginMessage::SessionUpdated {
+            request_id: "upd-1".into(),
+            session_id: "s1".into(),
+            applied_options: BTreeMap::from([("model".into(), json!("gemini-4-neon-high"))]),
+            options: Vec::new(),
+            error: None,
+        });
+        let encoded_updated = encode_plugin_line(&updated).unwrap();
+        assert!(encoded_updated.contains(r#""type":"session_updated""#));
+        assert!(encoded_updated.contains(r#""appliedOptions""#));
+        assert_eq!(decode_plugin_line(&encoded_updated).unwrap(), updated);
     }
 
     #[test]

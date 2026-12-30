@@ -10,24 +10,23 @@ use agent_client_protocol::v1::schema::{
     CreateElicitationResponse, ElicitationCapabilities, ElicitationFormCapabilities,
     Implementation, InitializeRequest, InitializeResponse, LoadSessionRequest, NewSessionRequest,
     PromptRequest, RequestPermissionRequest, RequestPermissionResponse, ResumeSessionRequest,
-    SessionId, SessionNotification, SetSessionConfigOptionRequest, SetSessionModeRequest,
+    SessionId, SessionNotification,
 };
 use agent_client_protocol::{
     AcpAgent, AcpAgentConfig, Agent, Builder, Client, ConnectionTo, JsonRpcMessage, JsonRpcRequest,
     JsonRpcResponse, LineDirection, Responder, UntypedMessage,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::acp_map::{self, AcpConfigOption};
+use crate::acp_options;
 use crate::acp_turn::{
     self, ActiveTurn, PendingElicitation, PendingPermission, PromptFuture, TurnResponder,
 };
 use crate::compat;
-use crate::config::{
-    PermissionPolicy, PluginConfig, RESERVED_COMMAND_OPTION, prepare_subprocess_command,
-};
+use crate::config::{PermissionPolicy, PluginConfig, prepare_subprocess_command};
 use crate::protocol::{
     PluginEnvelope, PluginMessage, SessionOpenMode, WireContentBlock, WireEventBody,
     WireOptionDescriptor,
@@ -125,6 +124,11 @@ pub struct SessionOpenOutcome {
 
 #[derive(Debug)]
 pub enum SessionCommand {
+    Update {
+        request_id: String,
+        options: BTreeMap<String, Value>,
+        permission_policy: Option<String>,
+    },
     Prompt {
         request_id: String,
         turn: u64,
@@ -589,6 +593,21 @@ impl SessionDriver {
                             }
                             return Ok(());
                         }
+                        Some(SessionCommand::Update {
+                            request_id,
+                            options: requested,
+                            permission_policy,
+                        }) => {
+                            self.handle_update(
+                                &cx,
+                                &acp_session_id,
+                                request_id,
+                                requested,
+                                permission_policy,
+                                &mut options,
+                            )
+                            .await;
+                        }
                         Some(SessionCommand::Prompt { request_id, turn, blocks }) => {
                             let responder = self.turn_responder();
                             if active_turn.is_some() {
@@ -768,130 +787,61 @@ impl SessionDriver {
             }
         };
 
-        let applied = self
-            .apply_initial_options(cx, &acp_session_id, &mut options)
-            .await?;
+        let applied = acp_options::apply_initial_options(
+            cx,
+            &acp_session_id,
+            &self.launch.plugin_config,
+            &self.launch.options,
+            &mut options,
+            &self.turn_responder(),
+        )
+        .await?;
         Ok((init, acp_session_id, options, applied))
     }
 
-    async fn apply_initial_options(
-        &self,
+    async fn handle_update(
+        &mut self,
         cx: &ConnectionTo<Agent>,
-        session_id: &SessionId,
+        acp_session_id: &SessionId,
+        request_id: String,
+        requested: BTreeMap<String, Value>,
+        permission_policy: Option<String>,
         options: &mut Vec<AcpConfigOption>,
-    ) -> Result<BTreeMap<String, Value>, String> {
-        let mut applied = BTreeMap::new();
-        for (key, raw_val) in &self.launch.options {
-            if key == RESERVED_COMMAND_OPTION {
-                continue;
+    ) {
+        let outcome = acp_options::apply_session_update(
+            cx,
+            acp_session_id,
+            &self.launch.plugin_config,
+            &requested,
+            permission_policy.as_deref(),
+            options,
+            HANDSHAKE_TIMEOUT,
+        )
+        .await;
+        let wire_options: Vec<WireOptionDescriptor> =
+            options.iter().map(AcpConfigOption::to_wire).collect();
+        match outcome {
+            Ok((next_policy, applied_options)) => {
+                if let Some(policy) = next_policy {
+                    self.launch.permission_policy = policy;
+                }
+                self.turn_responder().send(PluginMessage::SessionUpdated {
+                    request_id,
+                    session_id: self.launch.session_id.clone(),
+                    applied_options,
+                    options: wire_options,
+                    error: None,
+                });
             }
-            let raw_str = value_to_option_str(key, raw_val)?;
-            let aliased_id = self.launch.plugin_config.map_option_alias(key);
-            let Some(target) = acp_map::find_option(options, key, aliased_id).cloned() else {
-                self.turn_responder().emit_notice(
-                    None,
-                    "warn",
-                    format!("ACP agent offers no option matching '{key}' (alias '{aliased_id}')"),
-                );
-                continue;
-            };
-            let mapped = self
-                .launch
-                .plugin_config
-                .map_value_alias(key, &target.id, &raw_str)
-                .to_string();
-            if !target.allows(&mapped) {
-                let allowed = if target.is_boolean() {
-                    "true, false".to_string()
-                } else {
-                    target
-                        .choices
-                        .iter()
-                        .map(|(v, _, _)| v.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                };
-                return Err(format!(
-                    "value '{mapped}' is not allowed for ACP option '{}'; allowed: {allowed}",
-                    target.id
-                ));
+            Err((applied_options, err)) => {
+                self.turn_responder().send(PluginMessage::SessionUpdated {
+                    request_id,
+                    session_id: self.launch.session_id.clone(),
+                    applied_options,
+                    options: wire_options,
+                    error: Some(err),
+                });
             }
-            self.set_acp_option(cx, session_id, options, &target, &mapped)
-                .await?;
-            let applied_val = if target.is_boolean() {
-                Value::Bool(mapped == "true")
-            } else {
-                Value::String(mapped)
-            };
-            applied.insert(key.clone(), applied_val);
         }
-        Ok(applied)
-    }
-
-    async fn set_acp_option(
-        &self,
-        cx: &ConnectionTo<Agent>,
-        session_id: &SessionId,
-        options: &mut Vec<AcpConfigOption>,
-        target: &AcpConfigOption,
-        value: &str,
-    ) -> Result<(), String> {
-        if target.legacy_mode {
-            cx.send_request(SetSessionModeRequest::new(
-                session_id.clone(),
-                value.to_string(),
-            ))
-            .block_task()
-            .await
-            .map_err(|e| describe_acp_error(&e))?;
-            if let Some(opt) = options.iter_mut().find(|o| o.id == target.id) {
-                opt.current = value.to_string();
-            }
-            return Ok(());
-        }
-
-        let req = if target.is_boolean() {
-            SetSessionConfigOptionRequest::new(
-                session_id.clone(),
-                target.id.clone(),
-                value == "true",
-            )
-        } else {
-            SetSessionConfigOptionRequest::new(session_id.clone(), target.id.clone(), value)
-        };
-        let resp = cx
-            .send_request(req)
-            .block_task()
-            .await
-            .map_err(|e| describe_acp_error(&e))?;
-        let resp_json = serde_json::to_value(&resp).unwrap_or(Value::Null);
-        let legacy: Vec<AcpConfigOption> =
-            options.iter().filter(|o| o.legacy_mode).cloned().collect();
-        let parsed = acp_map::parse_config_options(&json!({
-            "configOptions": resp_json.get("configOptions").cloned().unwrap_or(Value::Null)
-        }));
-        if !parsed.is_empty() {
-            *options = parsed;
-            if !options
-                .iter()
-                .any(|o| o.id == "mode" || o.category.as_deref() == Some("mode"))
-            {
-                options.extend(legacy);
-            }
-        } else if let Some(opt) = options.iter_mut().find(|o| o.id == target.id) {
-            opt.current = value.to_string();
-        }
-        Ok(())
-    }
-}
-
-fn value_to_option_str(key: &str, value: &Value) -> Result<String, String> {
-    match value {
-        Value::String(s) => Ok(s.clone()),
-        Value::Bool(b) => Ok(b.to_string()),
-        Value::Number(n) => Ok(n.to_string()),
-        other => Err(format!(
-            "option '{key}' expects a string, boolean, or number value; got {other}"
-        )),
     }
 }

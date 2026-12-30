@@ -319,6 +319,14 @@ pub enum HostMessage {
         #[serde(default)]
         plugin_config: BTreeMap<String, Value>,
     },
+    SessionUpdate {
+        request_id: String,
+        session_id: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        options: BTreeMap<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permission_policy: Option<String>,
+    },
     SessionClose {
         request_id: String,
         session_id: String,
@@ -411,6 +419,16 @@ pub enum PluginMessage {
         session_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         external_session_id: Option<String>,
+        #[serde(default)]
+        applied_options: BTreeMap<String, Value>,
+        #[serde(default)]
+        options: Vec<WireOptionDescriptor>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    SessionUpdated {
+        request_id: String,
+        session_id: String,
         #[serde(default)]
         applied_options: BTreeMap<String, Value>,
         #[serde(default)]
@@ -583,6 +601,27 @@ mod tests {
         let p_line = encode_plugin_line(&tool_ev).unwrap();
         assert!(p_line.contains(r#""toolKind":"read""#));
         assert_eq!(decode_plugin_line(&p_line).unwrap(), tool_ev);
+
+        let update = HostEnvelope::new(HostMessage::SessionUpdate {
+            request_id: "upd-1".into(),
+            session_id: "s1".into(),
+            options: BTreeMap::from([("model".into(), json!("mock-model-2"))]),
+            permission_policy: Some("auto_approve".into()),
+        });
+        let upd_line = encode_host_line(&update).unwrap();
+        assert!(upd_line.contains(r#""type":"session_update""#));
+        assert_eq!(decode_host_line(&upd_line).unwrap(), update);
+
+        let updated = PluginEnvelope::new(PluginMessage::SessionUpdated {
+            request_id: "upd-1".into(),
+            session_id: "s1".into(),
+            applied_options: BTreeMap::from([("model".into(), json!("mock-model-2"))]),
+            options: Vec::new(),
+            error: None,
+        });
+        let updated_line = encode_plugin_line(&updated).unwrap();
+        assert!(updated_line.contains(r#""type":"session_updated""#));
+        assert_eq!(decode_plugin_line(&updated_line).unwrap(), updated);
 
         assert!(matches!(
             decode_host_line(r#"{"protocolVersion":2,"type":"ping","sequence":1}"#),

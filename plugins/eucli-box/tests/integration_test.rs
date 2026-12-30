@@ -1168,3 +1168,199 @@ async fn upstream_version_in_range_is_silent_and_newer_version_emits_soft_warnin
 
     rt.shutdown().await;
 }
+
+#[tokio::test]
+async fn session_update_patches_box_settings_policy_and_rejects_role_change() {
+    let ws_dir = tempdir().unwrap();
+    let ws_path = ws_dir.path().to_string_lossy().to_string();
+    let server = MockBoxServer::start(&ws_path).await;
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut rt = PluginRuntime::new(tx);
+    rt.handle_envelope(HostEnvelope::new(HostMessage::Hello {
+        request_id: "h-upd".into(),
+        plugin_id: PLUGIN_ID.into(),
+        host_version: "0.2.0".into(),
+        data_directory: ws_path.clone(),
+        plugin_config: box_plugin_config(&server.base_url),
+    }))
+    .await;
+    let _ = recv_msg(&mut rx).await;
+
+    rt.handle_envelope(HostEnvelope::new(HostMessage::SessionOpen {
+        request_id: "open-upd".into(),
+        session_id: "s-upd".into(),
+        mode: SessionOpenMode::New,
+        external_session_id: None,
+        cwd: ws_path.clone(),
+        options: BTreeMap::new(),
+        env: BTreeMap::new(),
+        permission_policy: "manual".into(),
+        plugin_config: BTreeMap::new(),
+    }))
+    .await;
+    assert!(matches!(
+        recv_msg(&mut rx).await,
+        PluginMessage::SessionOpened { error: None, .. }
+    ));
+
+    // Update model, thought_level, permission_mode, and permission_policy live
+    rt.handle_envelope(HostEnvelope::new(HostMessage::SessionUpdate {
+        request_id: "upd-1".into(),
+        session_id: "s-upd".into(),
+        options: BTreeMap::from([
+            ("model".into(), json!("provider/prov-openai/gpt-5")),
+            ("thought_level".into(), json!("xhigh")),
+            ("permission_mode".into(), json!("auto")),
+        ]),
+        permission_policy: Some("auto_approve".into()),
+    }))
+    .await;
+    match recv_msg(&mut rx).await {
+        PluginMessage::SessionUpdated {
+            request_id,
+            session_id,
+            applied_options,
+            options,
+            error,
+        } => {
+            assert_eq!(request_id, "upd-1");
+            assert_eq!(session_id, "s-upd");
+            assert_eq!(error, None);
+            assert_eq!(
+                applied_options.get("model"),
+                Some(&json!("provider/prov-openai/gpt-5"))
+            );
+            assert_eq!(applied_options.get("thought_level"), Some(&json!("xhigh")));
+            assert_eq!(applied_options.get("permission_mode"), Some(&json!("auto")));
+            let model_opt = options.iter().find(|o| o.id == "model").unwrap();
+            assert_eq!(
+                model_opt.current_value,
+                Some(json!("provider/prov-openai/gpt-5"))
+            );
+            let thought_opt = options.iter().find(|o| o.id == "thought_level").unwrap();
+            assert_eq!(thought_opt.current_value, Some(json!("xhigh")));
+            let perm_opt = options.iter().find(|o| o.id == "permission_mode").unwrap();
+            assert_eq!(perm_opt.current_value, Some(json!("auto")));
+        }
+        other => panic!("expected SessionUpdated, got {other:?}"),
+    }
+
+    assert_eq!(server.state.recorded_settings_patches.lock().await.len(), 1);
+
+    // Run with tool confirmation: auto_approve must auto-submit without prompting host
+    server
+        .set_script(RunScript::RequireConfirmation {
+            decision_id: "dec-live-auto".into(),
+            tool_name: "shell_command".into(),
+        })
+        .await;
+    rt.handle_envelope(HostEnvelope::new(HostMessage::Prompt {
+        request_id: "p-auto".into(),
+        session_id: "s-upd".into(),
+        turn: 1,
+        blocks: vec![WireContentBlock::Text {
+            text: "Run after update".into(),
+        }],
+    }))
+    .await;
+    let mut reply_text = String::new();
+    loop {
+        match recv_msg(&mut rx).await {
+            PluginMessage::PermissionRequest { .. } => {
+                panic!("auto_approve after session_update must not prompt host");
+            }
+            PluginMessage::Event {
+                body: WireEventBody::MessageDelta { text },
+                ..
+            } => reply_text.push_str(&text),
+            PluginMessage::TurnCompleted {
+                stop_reason, error, ..
+            } => {
+                assert_eq!(stop_reason, "end_turn");
+                assert_eq!(error, None);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(reply_text, "Approved and ran.");
+
+    {
+        let runs = server.state.recorded_runs.lock().await;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].raw["reasoningEffort"], json!("xhigh"));
+        assert_eq!(runs[0].raw["permissionMode"], json!("auto"));
+        assert_eq!(runs[0].raw["modelOverride"]["modelId"], json!("gpt-5"));
+    }
+
+    // Reject changing role mid-session
+    rt.handle_envelope(HostEnvelope::new(HostMessage::SessionUpdate {
+        request_id: "upd-role".into(),
+        session_id: "s-upd".into(),
+        options: BTreeMap::from([("role".into(), json!("developer"))]),
+        permission_policy: None,
+    }))
+    .await;
+    match recv_msg(&mut rx).await {
+        PluginMessage::SessionUpdated {
+            request_id, error, ..
+        } => {
+            assert_eq!(request_id, "upd-role");
+            assert!(error.unwrap_or_default().contains("role"));
+        }
+        other => panic!("expected SessionUpdated role error, got {other:?}"),
+    }
+
+    // Reject unknown option, invalid permission_policy, and unknown session
+    rt.handle_envelope(HostEnvelope::new(HostMessage::SessionUpdate {
+        request_id: "upd-unknown".into(),
+        session_id: "s-upd".into(),
+        options: BTreeMap::from([("nope".into(), json!("x"))]),
+        permission_policy: None,
+    }))
+    .await;
+    assert!(matches!(
+        recv_msg(&mut rx).await,
+        PluginMessage::SessionUpdated {
+            request_id,
+            error: Some(_),
+            ..
+        } if request_id == "upd-unknown"
+    ));
+
+    rt.handle_envelope(HostEnvelope::new(HostMessage::SessionUpdate {
+        request_id: "upd-bad-pol".into(),
+        session_id: "s-upd".into(),
+        options: BTreeMap::new(),
+        permission_policy: Some("bogus".into()),
+    }))
+    .await;
+    assert!(matches!(
+        recv_msg(&mut rx).await,
+        PluginMessage::SessionUpdated {
+            request_id,
+            error: Some(_),
+            ..
+        } if request_id == "upd-bad-pol"
+    ));
+
+    rt.handle_envelope(HostEnvelope::new(HostMessage::SessionUpdate {
+        request_id: "upd-missing".into(),
+        session_id: "missing-session".into(),
+        options: BTreeMap::new(),
+        permission_policy: None,
+    }))
+    .await;
+    match recv_msg(&mut rx).await {
+        PluginMessage::SessionUpdated {
+            request_id, error, ..
+        } => {
+            assert_eq!(request_id, "upd-missing");
+            assert!(error.unwrap_or_default().contains("not open"));
+        }
+        other => panic!("expected SessionUpdated missing error, got {other:?}"),
+    }
+
+    rt.shutdown().await;
+}

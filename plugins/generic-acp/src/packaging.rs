@@ -624,7 +624,8 @@ mod tests {
         let report =
             package_release_zip(crate_dir, &fake_bin, &out_zip, "windows", "x86_64").unwrap();
         assert_eq!(report.plugin_id, "generic-acp");
-        assert_eq!(report.version, "0.1.0");
+        assert_eq!(report.version, "0.1.1");
+        assert_eq!(report.version, env!("CARGO_PKG_VERSION"));
         assert_eq!(report.binary_entry, "bin/eucli-plugin-generic-acp.exe");
         assert_eq!(report.sha256.len(), 64);
 

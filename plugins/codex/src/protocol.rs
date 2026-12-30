@@ -315,6 +315,14 @@ pub enum HostMessage {
         #[serde(default)]
         plugin_config: BTreeMap<String, Value>,
     },
+    SessionUpdate {
+        request_id: String,
+        session_id: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        options: BTreeMap<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permission_policy: Option<String>,
+    },
     SessionClose {
         request_id: String,
         session_id: String,
@@ -407,6 +415,16 @@ pub enum PluginMessage {
         session_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         external_session_id: Option<String>,
+        #[serde(default)]
+        applied_options: BTreeMap<String, Value>,
+        #[serde(default)]
+        options: Vec<WireOptionDescriptor>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    SessionUpdated {
+        request_id: String,
+        session_id: String,
         #[serde(default)]
         applied_options: BTreeMap<String, Value>,
         #[serde(default)]
@@ -589,6 +607,33 @@ mod tests {
         assert_eq!(
             decode_plugin_line(&encoded_plugin).expect("decode plugin"),
             plugin
+        );
+
+        let update = HostEnvelope::new(HostMessage::SessionUpdate {
+            request_id: "upd-1".into(),
+            session_id: "s1".into(),
+            options: BTreeMap::from([("effort".into(), json!("xhigh"))]),
+            permission_policy: Some("auto_approve".into()),
+        });
+        let encoded_upd = encode_host_line(&update).expect("encode update");
+        assert!(encoded_upd.contains(r#""type":"session_update""#));
+        assert_eq!(
+            decode_host_line(&encoded_upd).expect("decode update"),
+            update
+        );
+
+        let updated = PluginEnvelope::new(PluginMessage::SessionUpdated {
+            request_id: "upd-1".into(),
+            session_id: "s1".into(),
+            applied_options: BTreeMap::from([("effort".into(), json!("xhigh"))]),
+            options: Vec::new(),
+            error: None,
+        });
+        let encoded_updated = encode_plugin_line(&updated).expect("encode updated");
+        assert!(encoded_updated.contains(r#""type":"session_updated""#));
+        assert_eq!(
+            decode_plugin_line(&encoded_updated).expect("decode updated"),
+            updated
         );
     }
 

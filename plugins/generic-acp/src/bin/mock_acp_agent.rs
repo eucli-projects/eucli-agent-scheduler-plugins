@@ -115,6 +115,60 @@ impl MockState {
         }
     }
 
+    fn current_options(&self) -> Vec<SessionConfigOption> {
+        let selected = self
+            .selected_values
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default();
+        let model = selected
+            .get("model_id")
+            .cloned()
+            .unwrap_or_else(|| "mock-model-1".into());
+        let effort = selected
+            .get("reasoning_effort")
+            .cloned()
+            .unwrap_or_else(|| "medium".into());
+        let mode = selected
+            .get("approval_mode")
+            .cloned()
+            .unwrap_or_else(|| "workspace-write".into());
+        vec![
+            SessionConfigOption::select(
+                "model_id",
+                "Model",
+                model,
+                vec![
+                    SessionConfigSelectOption::new("mock-model-1", "Mock Model 1"),
+                    SessionConfigSelectOption::new("mock-model-2", "Mock Model 2"),
+                ],
+            )
+            .category(SessionConfigOptionCategory::Model),
+            SessionConfigOption::select(
+                "reasoning_effort",
+                "Reasoning Effort",
+                effort,
+                vec![
+                    SessionConfigSelectOption::new("low", "Low"),
+                    SessionConfigSelectOption::new("medium", "Medium"),
+                    SessionConfigSelectOption::new("max", "Max"),
+                ],
+            )
+            .category(SessionConfigOptionCategory::ThoughtLevel),
+            SessionConfigOption::select(
+                "approval_mode",
+                "Mode",
+                mode,
+                vec![
+                    SessionConfigSelectOption::new("read-only", "Read Only"),
+                    SessionConfigSelectOption::new("workspace-write", "Workspace Write"),
+                    SessionConfigSelectOption::new("full-access", "Full Access"),
+                ],
+            )
+            .category(SessionConfigOptionCategory::Mode),
+        ]
+    }
+
     fn default_options() -> Vec<SessionConfigOption> {
         vec![
             SessionConfigOption::select(
@@ -620,11 +674,10 @@ async fn main() -> agent_client_protocol::Result<()> {
                 if let Ok(mut selected) = set_opt_state.selected_values.lock() {
                     selected.insert(req.config_id.0.to_string(), val_str);
                 }
-                let updated = set_opt_state
-                    .options
-                    .lock()
-                    .map(|o| o.clone())
-                    .unwrap_or_default();
+                let updated = set_opt_state.current_options();
+                if let Ok(mut opts) = set_opt_state.options.lock() {
+                    *opts = updated.clone();
+                }
                 responder.respond(SetSessionConfigOptionResponse::new(updated))
             },
             agent_client_protocol::on_receive_request!(),

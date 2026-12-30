@@ -1,5 +1,6 @@
 pub mod acp_elicitation;
 pub mod acp_map;
+mod acp_options;
 pub mod acp_session;
 mod acp_turn;
 pub mod compat;

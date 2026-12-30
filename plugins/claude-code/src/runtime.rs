@@ -11,14 +11,14 @@ use crate::claude_wire::{
     ClaudeStdinMessage, ClaudeStdoutMessage, InboundControlResponseBody, InitializeResponseData,
     OutboundControlRequest, decode_claude_stdout, encode_claude_stdin,
 };
-use crate::config::{EffectiveSessionOptions, PluginConfig};
+use crate::config::{EffectiveSessionOptions, PermissionPolicy, PluginConfig};
 use crate::control_mapper::{build_applied_options, build_option_descriptors};
 use crate::process::ClaudeProcess;
 use crate::protocol::{
     HostMessage, PLUGIN_ID, PluginCapabilities, PluginEnvelope, PluginMessage, SessionOpenMode,
     WireOptionDescriptor, decode_host_line, encode_plugin_line,
 };
-use crate::session_actor::{OutboxTx, SessionActor, SessionCommand};
+use crate::session_actor::{OutboxTx, SessionActor, SessionActorInit, SessionCommand};
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
@@ -104,6 +104,12 @@ impl HostState {
                 session_id,
                 ..
             } => self.handle_session_close(request_id, session_id).await,
+            HostMessage::SessionUpdate {
+                request_id,
+                session_id,
+                options,
+                permission_policy,
+            } => self.handle_session_update(request_id, session_id, options, permission_policy),
             other => self.route_session_message(other),
         }
         true
@@ -205,6 +211,18 @@ impl HostState {
             }
         };
 
+        let permission_policy = match PermissionPolicy::parse(&req.permission_policy) {
+            Ok(policy) => policy,
+            Err(err) => {
+                self.send(session_open_error(
+                    req.request_id,
+                    req.session_id,
+                    err.to_string(),
+                ));
+                return;
+            }
+        };
+
         let merged_env = cfg.merged_env(&req.env);
         let cwd_path = (!req.cwd.trim().is_empty()).then(|| Path::new(req.cwd.as_str()));
         let mut proc = match ClaudeProcess::spawn(
@@ -242,13 +260,15 @@ impl HostState {
                     error: None,
                 });
 
-                let actor = SessionActor::new(
-                    req.session_id,
-                    req.permission_policy,
-                    init_data.claude_code_version,
+                let actor = SessionActor::new(SessionActorInit {
+                    session_id: req.session_id,
+                    permission_policy,
+                    init_data,
+                    plugin_config: cfg,
+                    effective,
                     proc,
-                    self.outbox.clone(),
-                );
+                    outbox: self.outbox.clone(),
+                });
                 tokio::spawn(actor.run(cmd_rx));
             }
             Err(err) => {
@@ -256,6 +276,40 @@ impl HostState {
                 self.send(session_open_error(req.request_id, req.session_id, err));
             }
         }
+    }
+
+    fn handle_session_update(
+        &mut self,
+        request_id: String,
+        session_id: String,
+        options: BTreeMap<String, Value>,
+        permission_policy: Option<String>,
+    ) {
+        let dead = self
+            .sessions
+            .get(&session_id)
+            .is_some_and(mpsc::UnboundedSender::is_closed);
+        if dead {
+            self.sessions.remove(&session_id);
+        }
+        if let Some(tx) = self.sessions.get(&session_id)
+            && tx
+                .send(SessionCommand::Update {
+                    request_id: request_id.clone(),
+                    options,
+                    permission_policy,
+                })
+                .is_ok()
+        {
+            return;
+        }
+        self.send(PluginMessage::SessionUpdated {
+            request_id,
+            session_id: session_id.clone(),
+            applied_options: BTreeMap::new(),
+            options: Vec::new(),
+            error: Some(format!("session '{session_id}' is not open")),
+        });
     }
 
     async fn handle_session_close(&mut self, request_id: String, session_id: String) {

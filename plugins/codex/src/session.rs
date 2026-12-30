@@ -7,22 +7,29 @@ use thiserror::Error;
 use tokio::sync::mpsc;
 
 use crate::compat::{UpstreamCompatCheck, check_initialize_response};
-use crate::config::{ConfigError, PluginConfig, SessionLaunchOptions};
+use crate::config::{
+    ConfigError, PluginConfig, SessionLaunchOptions, map_permission_policy_to_approval,
+    validate_live_approval_policy, validate_live_sandbox_mode, validate_permission_policy,
+};
 use crate::interactive::{
     PendingApproval, PendingElicitation, ServerRequestAction, build_approval_response,
     build_elicitation_response, handle_server_request,
 };
 use crate::mapper::{MappedNotification, map_notification};
-use crate::options::{map_content_blocks_to_user_input, map_sandbox_mode_to_policy};
+use crate::options::{
+    build_option_descriptors_with_current, map_content_blocks_to_user_input,
+    map_sandbox_mode_to_policy,
+};
 use crate::process::{ProcessError, spawn_codex_app_server};
 use crate::protocol::{
     PLUGIN_VERSION, PluginEnvelope, PluginMessage, SessionOpenMode, WireContentBlock,
-    WireEventBody, WireUsage,
+    WireEventBody, WireOptionDescriptor, WireUsage,
 };
 use crate::rpc::{RpcClient, RpcError, RpcId, RpcInbound};
 
 // Resource-protection ceiling for best-effort thread/unsubscribe during session close.
 const UNSUBSCRIBE_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+const MAX_MODEL_LIST_PAGES: usize = 20;
 
 #[derive(Debug, Error)]
 pub enum SessionError {
@@ -39,6 +46,11 @@ pub enum SessionError {
 }
 
 pub enum SessionCommand {
+    Update {
+        request_id: String,
+        options: BTreeMap<String, Value>,
+        permission_policy: Option<String>,
+    },
     Prompt {
         request_id: String,
         turn: u64,
@@ -85,7 +97,33 @@ pub struct OpenedSession {
     pub handle: SessionHandle,
     pub external_session_id: String,
     pub applied_options: BTreeMap<String, Value>,
+    pub options: Vec<WireOptionDescriptor>,
     pub compat_warning: Option<String>,
+}
+
+pub async fn fetch_model_list(rpc: &RpcClient) -> Result<Vec<Value>, RpcError> {
+    let mut models = Vec::new();
+    let mut cursor: Option<String> = None;
+
+    for _ in 0..MAX_MODEL_LIST_PAGES {
+        let params = match &cursor {
+            Some(c) => json!({ "cursor": c }),
+            None => json!({}),
+        };
+        let resp = rpc.request("model/list", params).await?;
+        if let Some(arr) = resp.get("data").and_then(Value::as_array) {
+            models.extend(arr.iter().cloned());
+        }
+        cursor = resp
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(models)
 }
 
 pub async fn handshake_codex(rpc: &RpcClient) -> Result<Value, RpcError> {
@@ -125,11 +163,12 @@ pub async fn open_session(
         Some(Path::new(&req.cwd)),
         &env,
     )?;
-    let (rpc, inbound_rx) = RpcClient::from_child(child)?;
+    let (rpc, mut inbound_rx) = RpcClient::from_child(child)?;
 
     let open_res = async {
         let init_resp = handshake_codex(&rpc).await?;
         let compat_warning = evaluate_upstream_compat(&init_resp);
+        let models_data = fetch_model_list(&rpc).await?;
         let (method, params) = build_thread_open_params(resume_thread_id, &req.cwd, &launch_opts);
         let resp = rpc.request(method, params).await?;
         let thread_id = resp
@@ -139,11 +178,11 @@ pub async fn open_session(
             .ok_or_else(|| SessionError::InvalidResponse("missing result.thread.id".into()))?
             .to_string();
         let applied_options = extract_applied_options(&resp, &launch_opts);
-        Ok::<_, SessionError>((thread_id, applied_options, compat_warning))
+        Ok::<_, SessionError>((thread_id, applied_options, models_data, compat_warning))
     }
     .await;
 
-    let (thread_id, applied_options, compat_warning) = match open_res {
+    let (thread_id, applied_options, models_data, compat_warning) = match open_res {
         Ok(ok) => ok,
         Err(err) => {
             rpc.shutdown().await;
@@ -151,11 +190,18 @@ pub async fn open_session(
         }
     };
 
+    // Discard pre-session startup notices emitted during initialize/model/list before SessionOpened.
+    while inbound_rx.try_recv().is_ok() {}
+
+    let options =
+        build_option_descriptors_with_current(&models_data, &req.config, Some(&launch_opts));
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let actor = SessionActor {
         session_id: req.session_id,
         thread_id: thread_id.clone(),
         cwd: req.cwd,
+        plugin_config: req.config,
+        models_data,
         launch_opts,
         permission_policy: req.permission_policy,
         rpc,
@@ -171,6 +217,7 @@ pub async fn open_session(
         handle: SessionHandle { tx: cmd_tx, join },
         external_session_id: thread_id,
         applied_options,
+        options,
         compat_warning,
     })
 }
@@ -291,6 +338,8 @@ struct SessionActor {
     session_id: String,
     thread_id: String,
     cwd: String,
+    plugin_config: PluginConfig,
+    models_data: Vec<Value>,
     launch_opts: SessionLaunchOptions,
     permission_policy: String,
     rpc: RpcClient,
@@ -349,6 +398,11 @@ impl SessionActor {
 
     async fn handle_command(&mut self, cmd: SessionCommand) {
         match cmd {
+            SessionCommand::Update {
+                request_id,
+                options,
+                permission_policy,
+            } => self.handle_session_update(request_id, options, permission_policy),
             SessionCommand::Prompt {
                 request_id,
                 turn,
@@ -679,7 +733,128 @@ impl SessionActor {
         });
     }
 
+    fn current_wire_options(&self) -> Vec<WireOptionDescriptor> {
+        build_option_descriptors_with_current(
+            &self.models_data,
+            &self.plugin_config,
+            Some(&self.launch_opts),
+        )
+    }
+
+    fn handle_session_update(
+        &mut self,
+        request_id: String,
+        options: BTreeMap<String, Value>,
+        permission_policy: Option<String>,
+    ) {
+        let validated_policy = match permission_policy {
+            Some(raw) => match validate_permission_policy(&raw) {
+                Ok(norm) => Some(norm),
+                Err(err) => {
+                    self.send_host(PluginMessage::SessionUpdated {
+                        request_id,
+                        session_id: self.session_id.clone(),
+                        applied_options: BTreeMap::new(),
+                        options: self.current_wire_options(),
+                        error: Some(err),
+                    });
+                    return;
+                }
+            },
+            None => None,
+        };
+
+        let mut next_opts = self.launch_opts.clone();
+        let mut applied_options = BTreeMap::new();
+        let mut explicit_approval = false;
+        let mut seen_sandbox: Option<String> = None;
+
+        for (key, value) in &options {
+            let parsed = match parse_non_empty_option_string(key, value) {
+                Ok(v) => v,
+                Err(err) => {
+                    self.send_update_error(request_id, err);
+                    return;
+                }
+            };
+            match key.as_str() {
+                "model" => next_opts.model = Some(parsed.clone()),
+                "effort" => next_opts.effort = Some(parsed.clone()),
+                "approval_policy" => {
+                    if let Err(err) = validate_live_approval_policy(&parsed) {
+                        self.send_update_error(request_id, err);
+                        return;
+                    }
+                    explicit_approval = true;
+                    next_opts.approval_policy = Some(parsed.clone());
+                }
+                "sandbox" | "sandbox_mode" => {
+                    if let Err(err) = validate_live_sandbox_mode(&parsed) {
+                        self.send_update_error(request_id, err);
+                        return;
+                    }
+                    if let Some(prev) = &seen_sandbox
+                        && prev != &parsed
+                    {
+                        self.send_update_error(
+                            request_id,
+                            "conflicting values for 'sandbox' and 'sandbox_mode'".into(),
+                        );
+                        return;
+                    }
+                    seen_sandbox = Some(parsed.clone());
+                    next_opts.sandbox_mode = Some(parsed.clone());
+                }
+                other => {
+                    self.send_update_error(
+                        request_id,
+                        format!("unsupported session option '{other}' for Codex"),
+                    );
+                    return;
+                }
+            }
+            applied_options.insert(key.clone(), Value::String(parsed));
+        }
+
+        if let Some(policy) = validated_policy {
+            if !explicit_approval && let Some(mapped) = map_permission_policy_to_approval(&policy) {
+                next_opts.approval_policy = Some(mapped.to_string());
+            }
+            self.permission_policy = policy;
+        }
+        self.launch_opts = next_opts;
+
+        self.send_host(PluginMessage::SessionUpdated {
+            request_id,
+            session_id: self.session_id.clone(),
+            applied_options,
+            options: self.current_wire_options(),
+            error: None,
+        });
+    }
+
+    fn send_update_error(&self, request_id: String, error: String) {
+        self.send_host(PluginMessage::SessionUpdated {
+            request_id,
+            session_id: self.session_id.clone(),
+            applied_options: BTreeMap::new(),
+            options: self.current_wire_options(),
+            error: Some(error),
+        });
+    }
+
     fn send_host(&self, message: PluginMessage) {
         let _ = self.host_tx.send(PluginEnvelope::new(message));
     }
+}
+
+fn parse_non_empty_option_string(key: &str, value: &Value) -> Result<String, String> {
+    let raw = value
+        .as_str()
+        .ok_or_else(|| format!("session option '{key}' must be a string"))?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("session option '{key}' must not be empty"));
+    }
+    Ok(trimmed.to_string())
 }

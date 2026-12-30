@@ -218,35 +218,31 @@ async fn apply_initial_options(
     Ok(applied)
 }
 
-async fn apply_single_acp_option(
-    ctx: &OptionApplyContext<'_>,
+pub(super) async fn apply_acp_option_value(
+    rpc: &AcpRpc,
+    acp_session_id: &str,
     key: &str,
     raw_val: &Value,
     acp_options: &mut Vec<AcpConfigOption>,
-    applied: &mut BTreeMap<String, Value>,
-) -> Result<(), String> {
+    strict_unknown: bool,
+) -> Result<bool, String> {
     let val_str = option_value_to_string(key, raw_val)?;
     let Some(target) = mapper::find_acp_option(acp_options, key).cloned() else {
-        let _ = ctx.outbound.send(PluginEnvelope::new(PluginMessage::Event {
-            session_id: ctx.session_id.to_string(),
-            turn: None,
-            body: WireEventBody::Notice {
-                level: "warn".into(),
-                message: format!("Antigravity session offers no option matching '{key}'"),
-            },
-            raw: None,
-        }));
-        return Ok(());
+        if strict_unknown {
+            return Err(format!(
+                "Antigravity session offers no option matching '{key}'"
+            ));
+        }
+        return Ok(false);
     };
 
     match target.dispatch {
         OptionDispatchKind::ConfigOption => {
-            let res = ctx
-                .rpc
+            let res = rpc
                 .request_bounded(
                     "session/set_config_option",
                     json!({
-                        "sessionId": ctx.acp_session_id,
+                        "sessionId": acp_session_id,
                         "configId": target.id,
                         "value": val_str
                     }),
@@ -257,35 +253,72 @@ async fn apply_single_acp_option(
             let refreshed = mapper::parse_acp_options(&res);
             if !refreshed.is_empty() {
                 *acp_options = refreshed;
+            } else if let Some(opt) = acp_options.iter_mut().find(|o| o.id == target.id) {
+                opt.current = val_str;
             }
         }
         OptionDispatchKind::LegacyMode => {
-            ctx.rpc
-                .request_bounded(
-                    "session/set_mode",
-                    json!({ "sessionId": ctx.acp_session_id, "modeId": val_str }),
-                    ACP_HANDSHAKE_TIMEOUT,
-                )
-                .await
-                .map_err(|err| err.to_string())?;
+            rpc.request_bounded(
+                "session/set_mode",
+                json!({ "sessionId": acp_session_id, "modeId": val_str }),
+                ACP_HANDSHAKE_TIMEOUT,
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+            if let Some(opt) = acp_options.iter_mut().find(|o| o.id == target.id) {
+                opt.current = val_str;
+            }
         }
         OptionDispatchKind::LegacyModel => {
-            ctx.rpc
-                .request_bounded(
-                    "session/set_model",
-                    json!({ "sessionId": ctx.acp_session_id, "modelId": val_str }),
-                    ACP_HANDSHAKE_TIMEOUT,
-                )
-                .await
-                .map_err(|err| err.to_string())?;
+            rpc.request_bounded(
+                "session/set_model",
+                json!({ "sessionId": acp_session_id, "modelId": val_str }),
+                ACP_HANDSHAKE_TIMEOUT,
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+            if let Some(opt) = acp_options.iter_mut().find(|o| o.id == target.id) {
+                opt.current = val_str;
+            }
         }
     }
 
-    applied.insert(key.to_string(), raw_val.clone());
+    Ok(true)
+}
+
+async fn apply_single_acp_option(
+    ctx: &OptionApplyContext<'_>,
+    key: &str,
+    raw_val: &Value,
+    acp_options: &mut Vec<AcpConfigOption>,
+    applied: &mut BTreeMap<String, Value>,
+) -> Result<(), String> {
+    if apply_acp_option_value(
+        ctx.rpc,
+        ctx.acp_session_id,
+        key,
+        raw_val,
+        acp_options,
+        false,
+    )
+    .await?
+    {
+        applied.insert(key.to_string(), raw_val.clone());
+    } else {
+        let _ = ctx.outbound.send(PluginEnvelope::new(PluginMessage::Event {
+            session_id: ctx.session_id.to_string(),
+            turn: None,
+            body: WireEventBody::Notice {
+                level: "warn".into(),
+                message: format!("Antigravity session offers no option matching '{key}'"),
+            },
+            raw: None,
+        }));
+    }
     Ok(())
 }
 
-fn option_value_to_string(key: &str, val: &Value) -> Result<String, String> {
+pub(super) fn option_value_to_string(key: &str, val: &Value) -> Result<String, String> {
     match val {
         Value::String(s) => Ok(s.clone()),
         Value::Bool(b) => Ok(b.to_string()),
