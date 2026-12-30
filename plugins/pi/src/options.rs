@@ -252,7 +252,7 @@ fn build_effort_option(
         id: "effort".into(),
         name: "Thinking Level".into(),
         description: Some("Pi reasoning/thinking depth (maps to Pi thinkingLevel)".into()),
-        category: "reasoning".into(),
+        category: "effort".into(),
         option_type: "select".into(),
         choices,
         default_value: default_val,
@@ -304,7 +304,7 @@ fn build_steer_delivery_option(
         id: "steer_delivery".into(),
         name: "Steer Delivery".into(),
         description: Some("RPC command used for mid-turn steer messages".into()),
-        category: "mode".into(),
+        category: "other".into(),
         option_type: "select".into(),
         choices: vec![
             WireOptionChoice {
@@ -428,5 +428,37 @@ anthropic    claude-sonnet-4-6                        200K     16K      yes     
         assert_eq!(fallback, ("openai".into(), "custom-model".into()));
 
         assert!(resolve_model_target("unknown-bare", &models, "").is_err());
+    }
+
+    #[test]
+    fn exclusive_option_categories_are_unique_in_wire_options() {
+        let models = vec![PiModelInfo {
+            provider: "anthropic".into(),
+            id: "claude-sonnet-4-6".into(),
+            name: "Claude Sonnet 4.6".into(),
+            context_window: Some(200_000),
+            max_tokens: Some(16_000),
+            reasoning: true,
+            input: vec!["text".into(), "image".into()],
+        }];
+        let options = build_option_descriptors(&models, &[], None, &PluginConfig::default(), None);
+        let mut counts = BTreeMap::<&str, usize>::new();
+        for opt in &options {
+            *counts.entry(opt.category.as_str()).or_default() += 1;
+        }
+        for exclusive in ["model", "effort", "mode"] {
+            assert!(
+                counts.get(exclusive).copied().unwrap_or(0) <= 1,
+                "exclusive option category '{exclusive}' must appear at most once, got {counts:?}"
+            );
+        }
+        assert_eq!(counts.get("model").copied(), Some(1));
+        assert_eq!(counts.get("effort").copied(), Some(1));
+        assert_eq!(counts.get("mode").copied(), Some(1));
+        let steer_delivery = options
+            .iter()
+            .find(|o| o.id == "steer_delivery")
+            .expect("steer_delivery option present");
+        assert_eq!(steer_delivery.category, "other");
     }
 }

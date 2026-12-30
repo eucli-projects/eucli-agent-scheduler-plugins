@@ -1,0 +1,314 @@
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::acp::{ACP_HANDSHAKE_TIMEOUT, AcpRpc};
+use crate::compat::{self, UpstreamCheckOutcome};
+use crate::mapper::{
+    self, AcpCapabilities, AcpConfigOption, OptionDispatchKind, is_semantic_category,
+};
+use crate::protocol::{PluginEnvelope, PluginMessage, SessionOpenMode, WireEventBody};
+use crate::session::SessionLaunch;
+
+pub(super) struct HandshakeResult {
+    pub caps: AcpCapabilities,
+    pub acp_session_id: String,
+    pub options: Vec<AcpConfigOption>,
+    pub applied_options: BTreeMap<String, Value>,
+    pub compat_warning: Option<String>,
+}
+
+pub(super) async fn perform_handshake(
+    rpc: &AcpRpc,
+    launch: &SessionLaunch,
+    outbound: &mpsc::UnboundedSender<PluginEnvelope>,
+) -> Result<HandshakeResult, String> {
+    let init_res = rpc
+        .request_bounded(
+            "initialize",
+            mapper::build_initialize_params(),
+            ACP_HANDSHAKE_TIMEOUT,
+        )
+        .await
+        .map_err(|err| err.to_string())?;
+    let caps = mapper::parse_initialize_capabilities(&init_res);
+    let compat_warning = inspect_upstream_compatibility(&init_res);
+
+    let (acp_session_id, open_res) = open_or_resume_session(rpc, launch).await?;
+    let mut acp_options = mapper::parse_acp_options(&open_res);
+    let applied_options =
+        apply_initial_options(rpc, &acp_session_id, launch, &mut acp_options, outbound).await?;
+
+    Ok(HandshakeResult {
+        caps,
+        acp_session_id,
+        options: acp_options,
+        applied_options,
+        compat_warning,
+    })
+}
+
+fn inspect_upstream_compatibility(init_res: &Value) -> Option<String> {
+    match compat::evaluate_initialize_version(init_res) {
+        UpstreamCheckOutcome::Compatible { .. } => None,
+        UpstreamCheckOutcome::Untested { warning, .. } => {
+            tracing::warn!("{warning}");
+            Some(warning)
+        }
+        UpstreamCheckOutcome::Unparseable { diagnostic, .. } => {
+            tracing::warn!("{diagnostic}");
+            None
+        }
+    }
+}
+
+async fn open_or_resume_session(
+    rpc: &AcpRpc,
+    launch: &SessionLaunch,
+) -> Result<(String, Value), String> {
+    let cwd = launch.cwd.display().to_string();
+    match launch.mode {
+        SessionOpenMode::New => {
+            let res = rpc
+                .request_bounded(
+                    "session/new",
+                    json!({ "cwd": cwd, "mcpServers": [] }),
+                    ACP_HANDSHAKE_TIMEOUT,
+                )
+                .await
+                .map_err(|err| err.to_string())?;
+            let sid = res
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "OpenCode session/new did not return a sessionId".to_string())?
+                .to_string();
+            Ok((sid, res))
+        }
+        SessionOpenMode::Resume => {
+            let ext = launch
+                .external_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    "session_open mode 'resume' requires a non-empty externalSessionId".to_string()
+                })?
+                .to_string();
+            let params = json!({ "sessionId": ext, "cwd": cwd, "mcpServers": [] });
+            let res = match rpc
+                .request_bounded("session/resume", params.clone(), ACP_HANDSHAKE_TIMEOUT)
+                .await
+            {
+                Ok(val) => val,
+                Err(err) if err.is_method_not_found() => rpc
+                    .request_bounded("session/load", params, ACP_HANDSHAKE_TIMEOUT)
+                    .await
+                    .map_err(|load_err| load_err.to_string())?,
+                Err(err) => return Err(err.to_string()),
+            };
+            let sid = res
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or(ext);
+            Ok((sid, res))
+        }
+    }
+}
+
+pub(super) fn check_mode_agent_conflict(options: &BTreeMap<String, Value>) -> Result<(), String> {
+    if let (Some(mode_val), Some(agent_val)) = (options.get("mode"), options.get("agent")) {
+        let mode_str = option_value_to_string("mode", mode_val)?;
+        let agent_str = option_value_to_string("agent", agent_val)?;
+        if mode_str != agent_str {
+            return Err(format!(
+                "conflicting values for 'mode' ('{mode_str}') and 'agent' ('{agent_str}')"
+            ));
+        }
+    }
+    Ok(())
+}
+
+struct OptionApplyContext<'a> {
+    rpc: &'a AcpRpc,
+    acp_session_id: &'a str,
+    session_id: &'a str,
+    outbound: &'a mpsc::UnboundedSender<PluginEnvelope>,
+}
+
+async fn apply_initial_options(
+    rpc: &AcpRpc,
+    acp_session_id: &str,
+    launch: &SessionLaunch,
+    acp_options: &mut Vec<AcpConfigOption>,
+    outbound: &mpsc::UnboundedSender<PluginEnvelope>,
+) -> Result<BTreeMap<String, Value>, String> {
+    check_mode_agent_conflict(&launch.options)?;
+
+    let mut requested = launch.options.clone();
+    if !requested.contains_key("model")
+        && let Some(default_model) = &launch.plugin_config.default_model
+    {
+        requested.insert("model".into(), Value::String(default_model.clone()));
+    }
+    if !requested.contains_key("mode")
+        && !requested.contains_key("agent")
+        && let Some(default_agent) = &launch.plugin_config.default_agent
+    {
+        requested.insert("mode".into(), Value::String(default_agent.clone()));
+    }
+
+    let mut applied = BTreeMap::new();
+    let ctx = OptionApplyContext {
+        rpc,
+        acp_session_id,
+        session_id: &launch.session_id,
+        outbound,
+    };
+    for (key, raw_val) in &requested {
+        apply_single_acp_option(&ctx, key, raw_val, acp_options, &mut applied).await?;
+    }
+    Ok(applied)
+}
+
+pub(super) async fn apply_acp_option_value(
+    rpc: &AcpRpc,
+    acp_session_id: &str,
+    key: &str,
+    raw_val: &Value,
+    acp_options: &mut Vec<AcpConfigOption>,
+    strict_unknown: bool,
+) -> Result<bool, String> {
+    let val_str = option_value_to_string(key, raw_val)?;
+    let Some(target) = mapper::find_acp_option(acp_options, key).cloned() else {
+        if strict_unknown {
+            return Err(format!(
+                "OpenCode session offers no option matching '{key}'"
+            ));
+        }
+        return Ok(false);
+    };
+
+    match target.dispatch {
+        OptionDispatchKind::ConfigOption => {
+            let res = rpc
+                .request_bounded(
+                    "session/set_config_option",
+                    json!({
+                        "sessionId": acp_session_id,
+                        "configId": target.id,
+                        "value": val_str
+                    }),
+                    ACP_HANDSHAKE_TIMEOUT,
+                )
+                .await
+                .map_err(|err| err.to_string())?;
+            merge_refreshed_config_options(acp_options, &res, &target.id, &val_str);
+        }
+        OptionDispatchKind::LegacyMode => {
+            rpc.request_bounded(
+                "session/set_mode",
+                json!({ "sessionId": acp_session_id, "modeId": val_str }),
+                ACP_HANDSHAKE_TIMEOUT,
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+            update_local_current(acp_options, &target.id, val_str);
+        }
+        OptionDispatchKind::LegacyModel => {
+            rpc.request_bounded(
+                "session/set_model",
+                json!({ "sessionId": acp_session_id, "modelId": val_str }),
+                ACP_HANDSHAKE_TIMEOUT,
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+            update_local_current(acp_options, &target.id, val_str);
+        }
+    }
+
+    Ok(true)
+}
+
+fn merge_refreshed_config_options(
+    acp_options: &mut Vec<AcpConfigOption>,
+    res: &Value,
+    target_id: &str,
+    val_str: &str,
+) {
+    let legacy: Vec<AcpConfigOption> = acp_options
+        .iter()
+        .filter(|o| o.dispatch != OptionDispatchKind::ConfigOption)
+        .cloned()
+        .collect();
+    let refreshed = mapper::parse_acp_options(res);
+    if refreshed.is_empty() {
+        update_local_current(acp_options, target_id, val_str.to_string());
+        return;
+    }
+
+    *acp_options = refreshed;
+    for item in legacy {
+        let cat = item.wire_category();
+        let dup = acp_options
+            .iter()
+            .any(|o| o.id == item.id || (is_semantic_category(cat) && o.wire_category() == cat));
+        if !dup {
+            acp_options.push(item);
+        }
+    }
+}
+
+fn update_local_current(acp_options: &mut [AcpConfigOption], target_id: &str, val_str: String) {
+    if let Some(opt) = acp_options.iter_mut().find(|o| o.id == target_id) {
+        opt.current = val_str;
+    }
+}
+
+async fn apply_single_acp_option(
+    ctx: &OptionApplyContext<'_>,
+    key: &str,
+    raw_val: &Value,
+    acp_options: &mut Vec<AcpConfigOption>,
+    applied: &mut BTreeMap<String, Value>,
+) -> Result<(), String> {
+    if apply_acp_option_value(
+        ctx.rpc,
+        ctx.acp_session_id,
+        key,
+        raw_val,
+        acp_options,
+        false,
+    )
+    .await?
+    {
+        applied.insert(key.to_string(), raw_val.clone());
+    } else {
+        let _ = ctx.outbound.send(PluginEnvelope::new(PluginMessage::Event {
+            session_id: ctx.session_id.to_string(),
+            turn: None,
+            body: WireEventBody::Notice {
+                level: "warn".into(),
+                message: format!("OpenCode session offers no option matching '{key}'"),
+            },
+            raw: None,
+        }));
+    }
+    Ok(())
+}
+
+pub(super) fn option_value_to_string(key: &str, val: &Value) -> Result<String, String> {
+    match val {
+        Value::String(s) => Ok(s.clone()),
+        Value::Bool(b) => Ok(b.to_string()),
+        Value::Number(n) => Ok(n.to_string()),
+        _ => Err(format!(
+            "session option '{key}' must be a string, boolean, or number"
+        )),
+    }
+}
