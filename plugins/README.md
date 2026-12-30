@@ -13,3 +13,4 @@
 | [Claude Code 原生插件 (`claude-code`)](claude-code/README.md) | 原厂原生 `claude -p` 双向 `stream-json` 与控制协议 | 直连 Claude Code 流式增量、工具审批、追问与会话恢复 |
 | [通用 ACP 桥接插件 (`generic-acp`)](generic-acp/README.md) | 标准 ACP v1 stdio 协议 | 通用承接任意支持标准 ACP v1 的外部 Agent |
 | [Eucli Box 原生直连插件 (`eucli-box`)](eucli-box/README.md) | 原厂原生 HTTP / WebSocket 网关协议 | 直连运行中的 Eucli Box 守护进程与多角色目录 |
+| [Pi 原生插件 (`pi`)](pi/README.md) | 原厂原生 `pi --mode rpc` 双向 JSONL 协议 | 直连 Pi 托管 JSONL 会话、流式输出、中途干预与扩展 UI |
