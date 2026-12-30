@@ -74,18 +74,14 @@ async fn hello_ping_stop_and_fail_fast_when_config_missing() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut rt = PluginRuntime::new(tx);
 
+    // Empty hello config defaults boxUrl to http://127.0.0.1:8765 and fails fast on missing boxApiKey.
     let stop = rt
         .handle_envelope(HostEnvelope::new(HostMessage::Hello {
             request_id: "r-hello".into(),
             plugin_id: PLUGIN_ID.into(),
             host_version: "0.2.0".into(),
             data_directory: "/tmp/eucli-box".into(),
-            plugin_config: BTreeMap::from([
-                ("boxUrl".into(), json!("")),
-                ("boxApiKey".into(), json!("")),
-                ("defaultRoleId".into(), json!("")),
-                ("requestTimeoutSecs".into(), json!(30)),
-            ]),
+            plugin_config: BTreeMap::new(),
         }))
         .await;
     assert!(!stop);
@@ -106,9 +102,9 @@ async fn hello_ping_stop_and_fail_fast_when_config_missing() {
         PluginMessage::Pong { sequence: 42 }
     );
 
-    // Missing boxUrl/boxApiKey fails fast on session_options.
+    // With default boxUrl and missing boxApiKey, session_options fails fast on boxApiKey (not boxUrl).
     rt.handle_envelope(HostEnvelope::new(HostMessage::SessionOptions {
-        request_id: "r-opts".into(),
+        request_id: "r-opts-default".into(),
         cwd: None,
         plugin_config: None,
     }))
@@ -119,14 +115,37 @@ async fn hello_ping_stop_and_fail_fast_when_config_missing() {
             options,
             error,
         } => {
-            assert_eq!(request_id, "r-opts");
+            assert_eq!(request_id, "r-opts-default");
             assert!(options.is_empty());
-            assert!(error.unwrap_or_default().contains("boxUrl"));
+            let err = error.unwrap_or_default();
+            assert!(err.contains("boxApiKey"), "got: {err}");
         }
         other => panic!("expected SessionOptionsResult error, got {other:?}"),
     }
 
-    // Missing boxUrl/boxApiKey fails fast on session_open.
+    // Explicitly clearing boxUrl fails fast on session_options with the default URL example.
+    rt.handle_envelope(HostEnvelope::new(HostMessage::SessionOptions {
+        request_id: "r-opts".into(),
+        cwd: None,
+        plugin_config: Some(BTreeMap::from([("boxUrl".into(), json!(""))])),
+    }))
+    .await;
+    match recv_msg(&mut rx).await {
+        PluginMessage::SessionOptionsResult {
+            request_id,
+            options,
+            error,
+        } => {
+            assert_eq!(request_id, "r-opts");
+            assert!(options.is_empty());
+            let err = error.unwrap_or_default();
+            assert!(err.contains("boxUrl"), "got: {err}");
+            assert!(err.contains("http://127.0.0.1:8765"), "got: {err}");
+        }
+        other => panic!("expected SessionOptionsResult error, got {other:?}"),
+    }
+
+    // Explicitly clearing boxUrl fails fast on session_open with the default URL example.
     rt.handle_envelope(HostEnvelope::new(HostMessage::SessionOpen {
         request_id: "r-open".into(),
         session_id: "sched-1".into(),
@@ -136,7 +155,7 @@ async fn hello_ping_stop_and_fail_fast_when_config_missing() {
         options: BTreeMap::new(),
         env: BTreeMap::new(),
         permission_policy: "manual".into(),
-        plugin_config: BTreeMap::new(),
+        plugin_config: BTreeMap::from([("boxUrl".into(), json!(""))]),
     }))
     .await;
     match recv_msg(&mut rx).await {
@@ -150,7 +169,9 @@ async fn hello_ping_stop_and_fail_fast_when_config_missing() {
             assert_eq!(request_id, "r-open");
             assert_eq!(session_id, "sched-1");
             assert!(external_session_id.is_none());
-            assert!(error.unwrap_or_default().contains("boxUrl"));
+            let err = error.unwrap_or_default();
+            assert!(err.contains("boxUrl"), "got: {err}");
+            assert!(err.contains("http://127.0.0.1:8765"), "got: {err}");
         }
         other => panic!("expected SessionOpened error, got {other:?}"),
     }

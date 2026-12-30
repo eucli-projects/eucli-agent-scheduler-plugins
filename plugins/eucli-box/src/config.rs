@@ -5,6 +5,7 @@ use serde_json::Value;
 use thiserror::Error;
 use url::Url;
 
+pub const DEFAULT_BOX_URL: &str = "http://127.0.0.1:8765";
 pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
 pub const MAX_REQUEST_TIMEOUT_SECS: u64 = 600;
 pub const MAX_CONNECT_TIMEOUT_SECS: u64 = 10;
@@ -63,7 +64,7 @@ pub struct ConnectionConfig {
 impl Default for PluginConfig {
     fn default() -> Self {
         Self {
-            box_url: String::new(),
+            box_url: DEFAULT_BOX_URL.into(),
             box_api_key: String::new(),
             default_role_id: String::new(),
             request_timeout_secs: DEFAULT_REQUEST_TIMEOUT_SECS,
@@ -105,11 +106,10 @@ impl PluginConfig {
     pub fn resolve_connection(&self) -> Result<ConnectionConfig, ConfigError> {
         let raw_url = self.box_url.trim();
         if raw_url.is_empty() {
-            return Err(ConfigError::Invalid(
+            return Err(ConfigError::Invalid(format!(
                 "missing required plugin configuration 'boxUrl': set boxUrl to your running \
-                 eucli-box HTTP gateway URL (for example http://127.0.0.1:18080)"
-                    .into(),
-            ));
+                 eucli-box HTTP gateway URL (for example {DEFAULT_BOX_URL})"
+            )));
         }
 
         let mut base_url = Url::parse(raw_url).map_err(|err| {
@@ -221,9 +221,43 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn default_config_and_empty_overlay_use_default_box_url() {
+        assert_eq!(DEFAULT_BOX_URL, "http://127.0.0.1:8765");
+        let default_cfg = PluginConfig::default();
+        assert_eq!(default_cfg.box_url, DEFAULT_BOX_URL);
+        assert_eq!(default_cfg.box_api_key, "");
+        assert_eq!(default_cfg.default_role_id, "");
+        assert_eq!(
+            default_cfg.request_timeout_secs,
+            DEFAULT_REQUEST_TIMEOUT_SECS
+        );
+
+        let from_empty = PluginConfig::from_map(&BTreeMap::new()).unwrap();
+        assert_eq!(from_empty, default_cfg);
+
+        let with_only_key = from_empty
+            .merge_overlay(&BTreeMap::from([("boxApiKey".into(), json!("k-default"))]))
+            .unwrap();
+        let conn = with_only_key.resolve_connection().unwrap();
+        assert_eq!(conn.base_url.as_str(), "http://127.0.0.1:8765/");
+        assert_eq!(conn.ws_events_url.as_str(), "ws://127.0.0.1:8765/ws/events");
+        assert_eq!(conn.api_key, "k-default");
+
+        for empty_raw in ["", "   "] {
+            let cleared = with_only_key
+                .merge_overlay(&BTreeMap::from([("boxUrl".into(), json!(empty_raw))]))
+                .unwrap();
+            let err = cleared.resolve_connection().unwrap_err();
+            let msg = err.to_string();
+            assert!(msg.contains("boxUrl"), "got: {msg}");
+            assert!(msg.contains(DEFAULT_BOX_URL), "got: {msg}");
+        }
+    }
+
+    #[test]
     fn merge_overlay_rejects_unknown_keys_and_preserves_unspecified_fields() {
         let base = PluginConfig::from_map(&BTreeMap::from([
-            ("boxUrl".into(), json!("http://127.0.0.1:18080")),
+            ("boxUrl".into(), json!("http://127.0.0.1:8765")),
             ("boxApiKey".into(), json!("k1")),
             ("defaultRoleId".into(), json!("developer")),
             ("requestTimeoutSecs".into(), json!(25)),
@@ -236,7 +270,7 @@ mod tests {
                 json!("reviewer"),
             )]))
             .unwrap();
-        assert_eq!(merged.box_url, "http://127.0.0.1:18080");
+        assert_eq!(merged.box_url, "http://127.0.0.1:8765");
         assert_eq!(merged.box_api_key, "k1");
         assert_eq!(merged.default_role_id, "reviewer");
         assert_eq!(merged.request_timeout_secs, 25);
