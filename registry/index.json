@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-30T14:45:00Z",
+  "updatedAt": "2026-12-30T18:19:34Z",
   "plugins": [
     {
       "id": "antigravity",
@@ -543,6 +543,60 @@
               "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/generic-acp-v0.1.1/generic-acp-0.1.1-windows-x86_64.zip",
               "sha256": "df8bb784362119ce422c2666194c347ee0eb86ae93bbef490a74ce41175aafde",
               "sizeBytes": 2853920
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode Native ACP Plugin",
+      "description": "Official first-party OpenCode native ACP v1 subprocess bridge plugin for eucli-agent-scheduler.",
+      "homepage": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/tree/main/plugins/opencode",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishedAt": "2026-12-30T18:19:34Z",
+          "schedulerCompatibility": ">=0.2.0, <1.0.0",
+          "protocolVersion": 1,
+          "capabilities": {
+            "commands": true,
+            "configOptions": true,
+            "elicitation": false,
+            "multimodalImage": true,
+            "plan": true,
+            "resume": true,
+            "steering": false,
+            "usage": true
+          },
+          "upstreamCompatibility": {
+            "target": "opencode-cli",
+            "protocol": "opencode-acp-v1",
+            "verifiedVersion": "2.6.7",
+            "testedRange": ">=2.6.0, <3.0.0",
+            "policy": "warn-on-untested"
+          },
+          "artifacts": [
+            {
+              "os": "linux",
+              "arch": "aarch64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/opencode-v0.1.0/opencode-0.1.0-linux-aarch64.zip",
+              "sha256": "ae768e61951a3ff534c249a52448044709b3c8cc64afe3b399789c9779330f08",
+              "sizeBytes": 1583680
+            },
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/opencode-v0.1.0/opencode-0.1.0-linux-x86_64.zip",
+              "sha256": "4995054b9ab9eab1b5ab905c422cfe73758f5d22087eff392ae484d2dcad0fec",
+              "sizeBytes": 1572833
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/opencode-v0.1.0/opencode-0.1.0-windows-x86_64.zip",
+              "sha256": "5a53e23bdb50a7ced50800c961c5fc72a90501bfbaa014d6feab56e833c4f28a",
+              "sizeBytes": 1320799
             }
           ]
         }
