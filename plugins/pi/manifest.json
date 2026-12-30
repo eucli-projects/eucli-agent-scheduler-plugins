@@ -1,0 +1,161 @@
+{
+  "protocolVersion": 1,
+  "id": "pi",
+  "name": "Pi Native RPC Plugin",
+  "description": "Official native Pi coding agent plugin using Pi CLI bidirectional JSONL RPC protocol over stdio with managed JSONL session storage.",
+  "version": "0.1.0",
+  "schedulerCompatibility": ">=0.2.0, <1.0.0",
+  "upstreamCompatibility": {
+    "target": "pi-cli",
+    "protocol": "pi-rpc-jsonl-v1",
+    "verifiedVersion": "1.12.0",
+    "testedRange": ">=1.12.0, <1.13.0",
+    "policy": "warn-on-untested"
+  },
+  "hosting": {
+    "resident": true,
+    "start": "lazy",
+    "restart": "on-failure",
+    "stopTimeoutMs": 5000
+  },
+  "binaries": [
+    {
+      "os": "windows",
+      "arch": "x86_64",
+      "path": "bin/eucli-plugin-pi.exe"
+    },
+    {
+      "os": "windows",
+      "arch": "aarch64",
+      "path": "bin/eucli-plugin-pi.exe"
+    },
+    {
+      "os": "linux",
+      "arch": "x86_64",
+      "path": "bin/eucli-plugin-pi"
+    },
+    {
+      "os": "linux",
+      "arch": "aarch64",
+      "path": "bin/eucli-plugin-pi"
+    },
+    {
+      "os": "macos",
+      "arch": "x86_64",
+      "path": "bin/eucli-plugin-pi"
+    },
+    {
+      "os": "macos",
+      "arch": "aarch64",
+      "path": "bin/eucli-plugin-pi"
+    }
+  ],
+  "capabilities": {
+    "resume": true,
+    "multimodalImage": true,
+    "steering": true,
+    "elicitation": true,
+    "configOptions": true,
+    "commands": true,
+    "plan": false,
+    "usage": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "command": {
+        "type": "string",
+        "default": "pi",
+        "description": "Pi CLI executable name or explicit path (supports Windows .exe/.cmd/.bat resolution)."
+      },
+      "args": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "description": "Additional CLI flags appended when spawning `pi --mode rpc`."
+      },
+      "agentDir": {
+        "type": "string",
+        "default": "",
+        "description": "Override Pi config directory via `--agent-dir <dir>`."
+      },
+      "sessionStorageMode": {
+        "type": "string",
+        "enum": [
+          "managed",
+          "default",
+          "ephemeral"
+        ],
+        "default": "managed",
+        "description": "Session persistence mode: `managed` stores per-session JSONL files under plugin dataDirectory/sessions (or sessionDir) via `--session <file>`, `default` uses Pi's default store, and `ephemeral` passes `--no-session`."
+      },
+      "sessionDir": {
+        "type": "string",
+        "default": "",
+        "description": "Optional custom directory for managed or default Pi session JSONL files."
+      },
+      "defaultProvider": {
+        "type": "string",
+        "default": "",
+        "description": "Default model provider used when a selected model does not include a `provider/` prefix."
+      },
+      "defaultModel": {
+        "type": "string",
+        "default": "",
+        "description": "Default Pi model identifier (supports `provider/modelId` or bare `modelId`)."
+      },
+      "defaultThinking": {
+        "type": "string",
+        "enum": [
+          "",
+          "off",
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default": "",
+        "description": "Default Pi thinking level when not overridden per session."
+      },
+      "tools": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "description": "Optional comma-joined tool allowlist or +/- modifiers forwarded via `--tools`."
+      },
+      "excludeTools": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "description": "Optional comma-joined tool denylist forwarded via `--exclude-tools`."
+      },
+      "noExtensions": {
+        "type": "boolean",
+        "default": false,
+        "description": "Pass `--no-extensions` to disable Pi extension discovery and built-in extensions."
+      },
+      "noSkills": {
+        "type": "boolean",
+        "default": false,
+        "description": "Pass `--no-skills` to disable Pi skills discovery."
+      },
+      "env": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        },
+        "default": {},
+        "description": "Additional environment variables injected into spawned Pi subprocesses."
+      }
+    }
+  }
+}

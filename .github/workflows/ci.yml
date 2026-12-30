@@ -55,6 +55,7 @@ jobs:
             plugins/eucli-box -> target
             plugins/generic-acp -> target
             plugins/opencode -> target
+            plugins/pi -> target
 
       - name: Install golangci-lint
         uses: golangci/golangci-lint-action@v9

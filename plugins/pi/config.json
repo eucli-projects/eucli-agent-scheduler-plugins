@@ -1,0 +1,15 @@
+{
+  "command": "pi",
+  "args": [],
+  "agentDir": "",
+  "sessionStorageMode": "managed",
+  "sessionDir": "",
+  "defaultProvider": "",
+  "defaultModel": "",
+  "defaultThinking": "",
+  "tools": [],
+  "excludeTools": [],
+  "noExtensions": false,
+  "noSkills": false,
+  "env": {}
+}

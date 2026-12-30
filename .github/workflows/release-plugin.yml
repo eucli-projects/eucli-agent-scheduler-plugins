@@ -67,6 +67,7 @@ jobs:
             plugins/eucli-box -> target
             plugins/generic-acp -> target
             plugins/opencode -> target
+            plugins/pi -> target
 
       - name: Test and package plugins
         shell: bash

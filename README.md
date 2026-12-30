@@ -18,6 +18,7 @@
 | [通用 ACP 桥接插件 (`generic-acp`)](plugins/generic-acp/README.md) | 标准 ACP v1 stdio | 通用承接任意标准 ACP v1 Agent |
 | [Eucli Box 原生直连插件 (`eucli-box`)](plugins/eucli-box/README.md) | 原生 HTTP / WebSocket 网关 | 直连运行中的 Eucli Box 守护进程与多角色目录 |
 | [OpenCode 原生插件 (`opencode`)](plugins/opencode/README.md) | `opencode acp` + `opencode models` | OpenCode 原厂 ACP v1 与实时模型探测、代理热切 |
+| [Pi 原生插件 (`pi`)](plugins/pi/README.md) | `pi --mode rpc` JSONL | Pi 托管会话文件、热切模型/思考强度与扩展 UI 交互 |
 
 ### 二、产品与开发文档（[文档总索引](docs/README.md)）
 
