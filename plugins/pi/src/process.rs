@@ -14,6 +14,9 @@ use tokio::time::timeout;
 const STDERR_RING_CAPACITY: usize = 20;
 // Orderly shutdown grace after closing Pi's stdin before terminating the child tree.
 const GRACEFUL_EXIT_BUDGET: Duration = Duration::from_millis(2000);
+// Bounded wait for the stderr drain task to observe EOF after stdout closes (protects against
+// orphaned descendants holding stderr open while deterministically capturing final diagnostics).
+const STDERR_EOF_DRAIN_BUDGET: Duration = Duration::from_millis(500);
 // Bounded capture ceiling for short-lived metadata CLI invocations (`--version`, `--list-models`).
 const SHORT_CLI_PROBE_CEILING: Duration = Duration::from_secs(10);
 
@@ -83,6 +86,7 @@ pub struct PiProcess {
     pub stdin: Option<ChildStdin>,
     pub stdout_frames: LfLineReader<BufReader<ChildStdout>>,
     stderr_tail: Arc<Mutex<Vec<String>>>,
+    stderr_drain: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl PiProcess {
@@ -135,13 +139,14 @@ impl PiProcess {
             .ok_or(ProcessError::MissingStdio("stderr"))?;
 
         let stderr_tail = Arc::new(Mutex::new(Vec::with_capacity(STDERR_RING_CAPACITY)));
-        spawn_stderr_drain(stderr, Arc::clone(&stderr_tail), log_tag);
+        let stderr_drain = spawn_stderr_drain(stderr, Arc::clone(&stderr_tail), log_tag);
 
         Ok(Self {
             child,
             stdin: Some(stdin),
             stdout_frames: LfLineReader::new(BufReader::new(stdout)),
             stderr_tail,
+            stderr_drain: Some(stderr_drain),
         })
     }
 
@@ -156,7 +161,13 @@ impl PiProcess {
         stdin.flush().await
     }
 
-    pub async fn recent_stderr(&self) -> String {
+    /// Wait for the stderr reader task to reach EOF (bounded) and return all buffered diagnostics.
+    ///
+    /// Prevents racing with child exit when stdout closes slightly before the stderr pipe drains.
+    pub async fn drain_and_read_stderr(&mut self) -> String {
+        if let Some(handle) = self.stderr_drain.take() {
+            let _ = timeout(STDERR_EOF_DRAIN_BUDGET, handle).await;
+        }
         let guard = self.stderr_tail.lock().await;
         guard.join("\n")
     }
@@ -265,7 +276,11 @@ async fn force_kill_process_tree(child: &mut Child) {
     let _ = child.wait().await;
 }
 
-fn spawn_stderr_drain(stderr: ChildStderr, ring: Arc<Mutex<Vec<String>>>, log_tag: String) {
+fn spawn_stderr_drain(
+    stderr: ChildStderr,
+    ring: Arc<Mutex<Vec<String>>>,
+    log_tag: String,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut reader = LfLineReader::new(BufReader::new(stderr));
         while let Ok(Some(line)) = reader.next_frame().await {
@@ -276,7 +291,7 @@ fn spawn_stderr_drain(stderr: ChildStderr, ring: Arc<Mutex<Vec<String>>>, log_ta
             }
             guard.push(line);
         }
-    });
+    })
 }
 
 pub fn resolve_executable(

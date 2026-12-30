@@ -652,7 +652,7 @@ async fn send_rpc_and_await(
             .await
             .map_err(|e| format!("failed reading pi stdout during handshake: {e}"))?;
         let Some(line) = next else {
-            let stderr = proc.recent_stderr().await;
+            let stderr = proc.drain_and_read_stderr().await;
             return Err(format_eof_handshake_error(req_id, &stderr));
         };
         if line.trim().is_empty() {

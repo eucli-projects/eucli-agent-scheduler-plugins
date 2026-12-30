@@ -811,7 +811,7 @@ impl SessionActor {
     }
 
     async fn fail_on_child_eof(&mut self) {
-        let stderr = self.proc.recent_stderr().await;
+        let stderr = self.proc.drain_and_read_stderr().await;
         let detail = if stderr.trim().is_empty() {
             "pi process exited unexpectedly".into()
         } else {
