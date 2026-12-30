@@ -7,7 +7,7 @@
 ## 核心能力
 
 - **原生领域直连**：直接映射 `eucli-box` 的角色（roles）、模型组（model groups）、提供方（providers）、工作区（workspaces）、持久化会话、`/api/runs`、`/ws/events`、图片 `dataUrl` 附件与 `/api/tool-confirmations` 工具确认协议。
-- **零隐式宿主扫描**：默认 `config.json` 全部关键连接字段显式为空；未配置 `boxUrl` 与 `boxApiKey` 时直接快速失败并输出明确诊断信息。
+- **零隐式宿主扫描**：默认 `config.json` 仅预填常规本地网关地址 `boxUrl`（`http://127.0.0.1:8765`），鉴权字段 `boxApiKey` 保持显式为空；未配置 `boxApiKey` 或显式清空 `boxUrl` 时直接快速失败并输出明确诊断信息。
 - **原生会话保留**：`session_open`（`new` / `resume`）将 `externalSessionId` 直接对应 `eucli-box` 原生会话 ID；`session_close` 仅断开 WebSocket 订阅，不删除服务端持久化历史。
 - **动态选项探测（`session_options`）**：
   - `role`（`category: "mode"`）：动态拉取 `GET /api/roles`
@@ -25,7 +25,7 @@
 
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `boxUrl` | `string` | `""` | 运行中的 `eucli-box` 网关基础 HTTP(S) 地址（如 `http://127.0.0.1:18080`） |
+| `boxUrl` | `string` | `"http://127.0.0.1:8765"` | 运行中的 `eucli-box` 网关基础 HTTP(S) 地址（默认 `http://127.0.0.1:8765`） |
 | `boxApiKey` | `string` | `""` | `eucli-box` 网关鉴权使用的 Bearer API Key |
 | `defaultRoleId` | `string` | `""` | 会话未显式指定角色时的可选回退角色 ID |
 | `requestTimeoutSecs` | `integer` | `30` | `eucli-box` HTTP 控制请求的超时秒数（范围 `1..=600`） |
