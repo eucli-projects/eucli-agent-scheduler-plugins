@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-30T13:58:37Z",
+  "updatedAt": "2026-12-30T14:45:00Z",
   "plugins": [
     {
       "id": "antigravity",
@@ -397,6 +397,52 @@
               "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/eucli-box-v0.1.1/eucli-box-0.1.1-windows-x86_64.zip",
               "sha256": "d924c09bbfa3c807cb5af46aed8f7bb7758e2e3766d4065900c552b0b082c677",
               "sizeBytes": 1654543
+            }
+          ]
+        },
+        {
+          "version": "0.1.2",
+          "publishedAt": "2026-12-30T14:45:00Z",
+          "schedulerCompatibility": ">=0.2.0, <1.0.0",
+          "protocolVersion": 1,
+          "capabilities": {
+            "commands": false,
+            "configOptions": true,
+            "elicitation": false,
+            "multimodalImage": true,
+            "plan": false,
+            "resume": true,
+            "steering": false,
+            "usage": true
+          },
+          "upstreamCompatibility": {
+            "target": "eucli-box",
+            "protocol": "eucli-box-gateway-http-ws-v1",
+            "verifiedVersion": "0.1.0",
+            "testedRange": ">=0.1.0, <1.0.0",
+            "policy": "warn-on-untested"
+          },
+          "artifacts": [
+            {
+              "os": "linux",
+              "arch": "aarch64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/eucli-box-v0.1.2/eucli-box-0.1.2-linux-aarch64.zip",
+              "sha256": "0ccb7c40827832288d0eaaebc79810e39bd5c45a73da81295799643d8cadec26",
+              "sizeBytes": 1970046
+            },
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/eucli-box-v0.1.2/eucli-box-0.1.2-linux-x86_64.zip",
+              "sha256": "aa306ebf1a8f37e33f3eb20228f9d1df04f7afc6a7b7e30cd427c3dfc88fed80",
+              "sizeBytes": 1947688
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/eucli-box-v0.1.2/eucli-box-0.1.2-windows-x86_64.zip",
+              "sha256": "53c6f932ae444bbd9fd930578dc4a8a3c06174b22938c447962ae05cea509f59",
+              "sizeBytes": 1653038
             }
           ]
         }
