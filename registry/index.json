@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-30T18:19:34Z",
+  "updatedAt": "2026-12-30T18:30:01Z",
   "plugins": [
     {
       "id": "antigravity",
@@ -597,6 +597,60 @@
               "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/opencode-v0.1.0/opencode-0.1.0-windows-x86_64.zip",
               "sha256": "5a53e23bdb50a7ced50800c961c5fc72a90501bfbaa014d6feab56e833c4f28a",
               "sizeBytes": 1320799
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pi",
+      "name": "Pi Native RPC Plugin",
+      "description": "Official native Pi coding agent plugin using Pi CLI bidirectional JSONL RPC protocol over stdio with managed JSONL session storage.",
+      "homepage": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/tree/main/plugins/pi",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishedAt": "2026-12-30T18:30:01Z",
+          "schedulerCompatibility": ">=0.2.0, <1.0.0",
+          "protocolVersion": 1,
+          "capabilities": {
+            "commands": true,
+            "configOptions": true,
+            "elicitation": true,
+            "multimodalImage": true,
+            "plan": false,
+            "resume": true,
+            "steering": true,
+            "usage": true
+          },
+          "upstreamCompatibility": {
+            "target": "pi-cli",
+            "protocol": "pi-rpc-jsonl-v1",
+            "verifiedVersion": "1.12.0",
+            "testedRange": ">=1.12.0, <1.13.0",
+            "policy": "warn-on-untested"
+          },
+          "artifacts": [
+            {
+              "os": "linux",
+              "arch": "aarch64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/pi-v0.1.0/pi-0.1.0-linux-aarch64.zip",
+              "sha256": "b1099ee6c7d498d2b47564a3e489b939b499473fcb3c2abf185e33c1bd52f8d3",
+              "sizeBytes": 1092757
+            },
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/pi-v0.1.0/pi-0.1.0-linux-x86_64.zip",
+              "sha256": "341beae9352ff0c9991d4518b6b8ca37f5555167fbc5a44ed971dc5debef9000",
+              "sizeBytes": 1099925
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/pi-v0.1.0/pi-0.1.0-windows-x86_64.zip",
+              "sha256": "6bc7dbdfab66f2658bdd52efac8fe4fe5b442951d43b033bdf4fcbbb4563281c",
+              "sizeBytes": 907443
             }
           ]
         }
