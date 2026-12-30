@@ -1,0 +1,9 @@
+{
+  "command": "opencode",
+  "args": [],
+  "standalone": false,
+  "serverUrl": "",
+  "defaultModel": "",
+  "defaultAgent": "",
+  "env": {}
+}

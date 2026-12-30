@@ -17,6 +17,7 @@
 | [Claude Code 原生插件 (`claude-code`)](plugins/claude-code/README.md) | `claude -p` 双向 `stream-json` 与控制协议 | Claude Code 流式输出、工具审批、追问、恢复与中途注入 |
 | [通用 ACP 桥接插件 (`generic-acp`)](plugins/generic-acp/README.md) | 标准 ACP v1 stdio | 通用承接任意标准 ACP v1 Agent |
 | [Eucli Box 原生直连插件 (`eucli-box`)](plugins/eucli-box/README.md) | 原生 HTTP / WebSocket 网关 | 直连运行中的 Eucli Box 守护进程与多角色目录 |
+| [OpenCode 原生插件 (`opencode`)](plugins/opencode/README.md) | `opencode acp` + `opencode models` | OpenCode 原厂 ACP v1 与实时模型探测、代理热切 |
 
 ### 二、产品与开发文档（[文档总索引](docs/README.md)）
 
