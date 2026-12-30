@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use chrono::{SecondsFormat, Utc};
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex, mpsc};
 use uuid::Uuid;
 
 use crate::box_client::BoxClient;
@@ -16,9 +17,10 @@ use crate::box_types::{
 use crate::catalog::{
     applied_options_from_session, build_option_descriptors, fetch_catalog, match_workspace_by_cwd,
     model_override_from_metadata, resolve_default_role_id, resolve_requested_options,
+    resolve_session_update_options,
 };
 use crate::compat;
-use crate::config::PluginConfig;
+use crate::config::{PermissionPolicy, PluginConfig};
 use crate::mapper::{STEER_REJECTED_REASON, map_content_blocks};
 use crate::protocol::{
     HostEnvelope, HostMessage, MigrationReport, MigrationState, MigrationStatus, PLUGIN_ID,
@@ -59,6 +61,7 @@ struct SessionOpenParams {
     external_session_id: Option<String>,
     cwd: String,
     options: BTreeMap<String, Value>,
+    permission_policy: String,
     plugin_config: BTreeMap<String, Value>,
 }
 
@@ -66,10 +69,13 @@ struct ActiveSession {
     client: BoxClient,
     box_session_id: String,
     role_id: String,
+    default_role_id: Option<String>,
     workspace_id: Option<String>,
     model_override: Option<BoxModelCoordinate>,
     reasoning_effort: Option<String>,
     permission_mode: Option<String>,
+    metadata: BTreeMap<String, String>,
+    permission_policy: Arc<Mutex<PermissionPolicy>>,
     active_turn: Option<ActiveTurnHandle>,
 }
 
@@ -136,6 +142,7 @@ impl PluginRuntime {
                 external_session_id,
                 cwd,
                 options,
+                permission_policy,
                 plugin_config,
                 ..
             } => {
@@ -146,9 +153,20 @@ impl PluginRuntime {
                     external_session_id,
                     cwd,
                     options,
+                    permission_policy,
                     plugin_config,
                 })
                 .await;
+                false
+            }
+            HostMessage::SessionUpdate {
+                request_id,
+                session_id,
+                options,
+                permission_policy,
+            } => {
+                self.handle_session_update(request_id, session_id, options, permission_policy)
+                    .await;
                 false
             }
             HostMessage::SessionClose {
@@ -328,8 +346,16 @@ impl PluginRuntime {
             external_session_id,
             cwd,
             options,
+            permission_policy,
             plugin_config,
         } = params;
+        let parsed_policy = match PermissionPolicy::parse(&permission_policy) {
+            Ok(policy) => policy,
+            Err(err) => {
+                self.send_session_open_error(request_id, session_id, err.to_string());
+                return;
+            }
+        };
         let client = match self.resolve_client(Some(&plugin_config)) {
             Ok(c) => c,
             Err(err) => {
@@ -464,6 +490,7 @@ impl PluginRuntime {
                 client,
                 box_session_id: native_id.clone(),
                 role_id: effective_role_id,
+                default_role_id: default_role,
                 workspace_id: effective_workspace_id,
                 model_override: model_override_from_metadata(&box_session.metadata),
                 reasoning_effort: box_session
@@ -476,6 +503,8 @@ impl PluginRuntime {
                     .get("permissionMode")
                     .filter(|v| !v.trim().is_empty())
                     .cloned(),
+                metadata: box_session.metadata,
+                permission_policy: Arc::new(Mutex::new(parsed_policy)),
                 active_turn: None,
             },
         );
@@ -514,6 +543,140 @@ impl PluginRuntime {
             applied_options: BTreeMap::new(),
             options: Vec::new(),
             error: Some(error),
+        });
+    }
+
+    async fn handle_session_update(
+        &mut self,
+        request_id: String,
+        session_id: String,
+        options: BTreeMap<String, Value>,
+        permission_policy: Option<String>,
+    ) {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            self.send(PluginMessage::SessionUpdated {
+                request_id,
+                session_id: session_id.clone(),
+                applied_options: BTreeMap::new(),
+                options: Vec::new(),
+                error: Some(format!("session '{session_id}' is not open")),
+            });
+            return;
+        };
+
+        let parsed_policy = match permission_policy {
+            Some(raw) => match PermissionPolicy::parse(&raw) {
+                Ok(policy) => Some(policy),
+                Err(err) => {
+                    self.send(PluginMessage::SessionUpdated {
+                        request_id,
+                        session_id,
+                        applied_options: BTreeMap::new(),
+                        options: Vec::new(),
+                        error: Some(err.to_string()),
+                    });
+                    return;
+                }
+            },
+            None => None,
+        };
+
+        let snapshot = match fetch_catalog(&session.client).await {
+            Ok(s) => s,
+            Err(err) => {
+                self.send(PluginMessage::SessionUpdated {
+                    request_id,
+                    session_id,
+                    applied_options: BTreeMap::new(),
+                    options: Vec::new(),
+                    error: Some(err),
+                });
+                return;
+            }
+        };
+
+        let resolved = match resolve_session_update_options(&snapshot, &session.role_id, &options) {
+            Ok(res) => res,
+            Err(err) => {
+                let descriptors = build_option_descriptors(
+                    &snapshot,
+                    session.default_role_id.as_deref(),
+                    Some(&session.role_id),
+                    &session.metadata,
+                );
+                self.send(PluginMessage::SessionUpdated {
+                    request_id,
+                    session_id,
+                    applied_options: BTreeMap::new(),
+                    options: descriptors,
+                    error: Some(err),
+                });
+                return;
+            }
+        };
+
+        if resolved.has_settings_patch {
+            match session
+                .client
+                .update_session_settings(
+                    session.workspace_id.as_deref(),
+                    &session.role_id,
+                    &session.box_session_id,
+                    &resolved.patch,
+                )
+                .await
+            {
+                Ok(updated) => {
+                    session.model_override = model_override_from_metadata(&updated.metadata);
+                    session.reasoning_effort = updated
+                        .metadata
+                        .get("reasoningEffort")
+                        .filter(|v| !v.trim().is_empty())
+                        .cloned();
+                    session.permission_mode = updated
+                        .metadata
+                        .get("permissionMode")
+                        .filter(|v| !v.trim().is_empty())
+                        .cloned();
+                    session.metadata = updated.metadata;
+                }
+                Err(err) => {
+                    let descriptors = build_option_descriptors(
+                        &snapshot,
+                        session.default_role_id.as_deref(),
+                        Some(&session.role_id),
+                        &session.metadata,
+                    );
+                    self.send(PluginMessage::SessionUpdated {
+                        request_id,
+                        session_id,
+                        applied_options: BTreeMap::new(),
+                        options: descriptors,
+                        error: Some(format!(
+                            "failed to update eucli-box session settings: {err}"
+                        )),
+                    });
+                    return;
+                }
+            }
+        }
+
+        if let Some(policy) = parsed_policy {
+            *session.permission_policy.lock().await = policy;
+        }
+
+        let descriptors = build_option_descriptors(
+            &snapshot,
+            session.default_role_id.as_deref(),
+            Some(&session.role_id),
+            &session.metadata,
+        );
+        self.send(PluginMessage::SessionUpdated {
+            request_id,
+            session_id,
+            applied_options: resolved.applied_options,
+            options: descriptors,
+            error: None,
         });
     }
 
@@ -590,6 +753,7 @@ impl PluginRuntime {
             request_id,
             session_id,
             turn,
+            permission_policy: session.permission_policy.clone(),
             run_req,
         }));
     }

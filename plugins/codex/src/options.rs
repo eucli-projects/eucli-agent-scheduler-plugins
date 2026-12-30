@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use crate::config::PluginConfig;
+use crate::config::{PluginConfig, SessionLaunchOptions};
 use crate::protocol::{WireContentBlock, WireOptionChoice, WireOptionDescriptor};
 
 const CANONICAL_EFFORT_ORDER: &[&str] = &[
@@ -13,20 +13,28 @@ pub fn build_option_descriptors(
     models_data: &[Value],
     config: &PluginConfig,
 ) -> Vec<WireOptionDescriptor> {
+    build_option_descriptors_with_current(models_data, config, None)
+}
+
+pub fn build_option_descriptors_with_current(
+    models_data: &[Value],
+    config: &PluginConfig,
+    current: Option<&SessionLaunchOptions>,
+) -> Vec<WireOptionDescriptor> {
     let visible: Vec<&Value> = models_data
         .iter()
         .filter(|m| m.get("hidden").and_then(Value::as_bool) != Some(true))
         .collect();
 
     let mut options = Vec::with_capacity(4);
-    if let Some(model_opt) = build_model_option(&visible, config) {
+    if let Some(model_opt) = build_model_option(&visible, config, current) {
         options.push(model_opt);
     }
-    if let Some(effort_opt) = build_effort_option(&visible, config) {
+    if let Some(effort_opt) = build_effort_option(&visible, config, current) {
         options.push(effort_opt);
     }
-    options.push(build_approval_policy_option(config));
-    options.push(build_sandbox_option(config));
+    options.push(build_approval_policy_option(config, current));
+    options.push(build_sandbox_option(config, current));
     options
 }
 
@@ -64,7 +72,11 @@ pub fn map_sandbox_mode_to_policy(mode: &str) -> Option<Value> {
     }
 }
 
-fn build_model_option(visible: &[&Value], config: &PluginConfig) -> Option<WireOptionDescriptor> {
+fn build_model_option(
+    visible: &[&Value],
+    config: &PluginConfig,
+    current: Option<&SessionLaunchOptions>,
+) -> Option<WireOptionDescriptor> {
     let mut choices = Vec::new();
     let mut server_default: Option<String> = None;
 
@@ -94,6 +106,10 @@ fn build_model_option(visible: &[&Value], config: &PluginConfig) -> Option<WireO
         .or(server_default)
         .or_else(|| choices.first().map(|c| c.value.clone()));
     let default_val = default_id.map(Value::String);
+    let current_val = current
+        .and_then(|opts| opts.model.clone())
+        .map(Value::String)
+        .or_else(|| default_val.clone());
 
     Some(WireOptionDescriptor {
         id: "model".to_string(),
@@ -102,12 +118,16 @@ fn build_model_option(visible: &[&Value], config: &PluginConfig) -> Option<WireO
         category: "model".to_string(),
         option_type: "select".to_string(),
         choices,
-        default_value: default_val.clone(),
-        current_value: default_val,
+        default_value: default_val,
+        current_value: current_val,
     })
 }
 
-fn build_effort_option(visible: &[&Value], config: &PluginConfig) -> Option<WireOptionDescriptor> {
+fn build_effort_option(
+    visible: &[&Value],
+    config: &PluginConfig,
+    current: Option<&SessionLaunchOptions>,
+) -> Option<WireOptionDescriptor> {
     let mut descriptions: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut discovery_order: Vec<String> = Vec::new();
     let mut server_default: Option<String> = None;
@@ -164,6 +184,10 @@ fn build_effort_option(visible: &[&Value], config: &PluginConfig) -> Option<Wire
         .or(server_default)
         .or_else(|| choices.first().map(|c| c.value.clone()));
     let default_val = default_id.map(Value::String);
+    let current_val = current
+        .and_then(|opts| opts.effort.clone())
+        .map(Value::String)
+        .or_else(|| default_val.clone());
 
     Some(WireOptionDescriptor {
         id: "effort".to_string(),
@@ -172,17 +196,24 @@ fn build_effort_option(visible: &[&Value], config: &PluginConfig) -> Option<Wire
         category: "effort".to_string(),
         option_type: "select".to_string(),
         choices,
-        default_value: default_val.clone(),
-        current_value: default_val,
+        default_value: default_val,
+        current_value: current_val,
     })
 }
 
-fn build_approval_policy_option(config: &PluginConfig) -> WireOptionDescriptor {
+fn build_approval_policy_option(
+    config: &PluginConfig,
+    current: Option<&SessionLaunchOptions>,
+) -> WireOptionDescriptor {
     let default = config
         .approval_policy
         .clone()
         .unwrap_or_else(|| "on-request".to_string());
-    let val = Some(Value::String(default));
+    let default_val = Some(Value::String(default));
+    let current_val = current
+        .and_then(|opts| opts.approval_policy.clone())
+        .map(Value::String)
+        .or_else(|| default_val.clone());
     WireOptionDescriptor {
         id: "approval_policy".to_string(),
         name: "Approval Policy".to_string(),
@@ -203,17 +234,24 @@ fn build_approval_policy_option(config: &PluginConfig) -> WireOptionDescriptor {
             ),
             choice("never", "Never", "Never prompt for approval"),
         ],
-        default_value: val.clone(),
-        current_value: val,
+        default_value: default_val,
+        current_value: current_val,
     }
 }
 
-fn build_sandbox_option(config: &PluginConfig) -> WireOptionDescriptor {
+fn build_sandbox_option(
+    config: &PluginConfig,
+    current: Option<&SessionLaunchOptions>,
+) -> WireOptionDescriptor {
     let default = config
         .sandbox_mode
         .clone()
         .unwrap_or_else(|| "workspace-write".to_string());
-    let val = Some(Value::String(default));
+    let default_val = Some(Value::String(default));
+    let current_val = current
+        .and_then(|opts| opts.sandbox_mode.clone())
+        .map(Value::String)
+        .or_else(|| default_val.clone());
     WireOptionDescriptor {
         id: "sandbox".to_string(),
         name: "Sandbox Mode".to_string(),
@@ -233,8 +271,8 @@ fn build_sandbox_option(config: &PluginConfig) -> WireOptionDescriptor {
                 "Disable sandbox restrictions",
             ),
         ],
-        default_value: val.clone(),
-        current_value: val,
+        default_value: default_val,
+        current_value: current_val,
     }
 }
 

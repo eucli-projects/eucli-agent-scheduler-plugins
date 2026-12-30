@@ -22,6 +22,7 @@ const EFFORT_CHOICES: &[(&str, &str)] = &[
 ];
 
 const MODE_CHOICES: &[(&str, &str)] = &[
+    ("default", "Default"),
     ("accept-edits", "Accept Edits"),
     ("auto", "Auto"),
     ("plan", "Plan"),
@@ -211,7 +212,9 @@ mod tests {
         );
         assert_eq!(opts[0].default_value, Some(json!("gemini-4-neon-high")));
         assert_eq!(opts[1].choices.len(), 6);
-        assert_eq!(opts[2].choices.len(), 3);
+        assert_eq!(opts[2].choices.len(), 4);
+        assert_eq!(opts[2].choices[0].value, "default");
+        assert_eq!(opts[2].choices[0].label, "Default");
         assert_eq!(opts[3].default_value, Some(json!(true)));
         assert_eq!(opts[4].default_value, Some(json!(true)));
     }

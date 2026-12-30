@@ -990,3 +990,183 @@ async fn untested_upstream_version_emits_soft_warning_and_succeeds() {
 
     h.stop_and_wait().await;
 }
+
+#[tokio::test]
+async fn session_update_applies_live_controls_policy_and_rejects_immutable_options() {
+    let mock = mock_claude();
+    let cwd = TempDir::new().expect("cwd");
+    let mut h = PluginHarness::spawn();
+    h.hello(&mock.exe_path, BTreeMap::new()).await;
+
+    h.send(HostMessage::SessionOpen {
+        request_id: "open-upd".into(),
+        session_id: "s-upd".into(),
+        mode: SessionOpenMode::New,
+        external_session_id: None,
+        cwd: cwd.path().to_string_lossy().into_owned(),
+        options: BTreeMap::from([
+            ("model".into(), json!("claude-sonnet-4-6")),
+            ("effort".into(), json!("low")),
+            ("permission_mode".into(), json!("default")),
+        ]),
+        env: BTreeMap::new(),
+        permission_policy: "manual".into(),
+        plugin_config: BTreeMap::new(),
+    })
+    .await;
+    assert!(matches!(
+        h.recv().await,
+        PluginMessage::SessionOpened { error: None, .. }
+    ));
+
+    // Live mid-session update: model + permission_mode + permission_policy
+    h.send(HostMessage::SessionUpdate {
+        request_id: "upd-1".into(),
+        session_id: "s-upd".into(),
+        options: BTreeMap::from([
+            ("model".into(), json!("claude-opus-4-6")),
+            ("permission_mode".into(), json!("acceptEdits")),
+        ]),
+        permission_policy: Some("auto_approve".into()),
+    })
+    .await;
+    match h.recv().await {
+        PluginMessage::SessionUpdated {
+            request_id,
+            session_id,
+            applied_options,
+            options,
+            error,
+        } => {
+            assert_eq!(request_id, "upd-1");
+            assert_eq!(session_id, "s-upd");
+            assert_eq!(error, None);
+            assert_eq!(
+                applied_options.get("model"),
+                Some(&json!("claude-opus-4-6"))
+            );
+            assert_eq!(
+                applied_options.get("permission_mode"),
+                Some(&json!("acceptEdits"))
+            );
+            let model_opt = options.iter().find(|o| o.id == "model").unwrap();
+            assert_eq!(model_opt.current_value, Some(json!("claude-opus-4-6")));
+            let mode_opt = options.iter().find(|o| o.id == "permission_mode").unwrap();
+            assert_eq!(mode_opt.current_value, Some(json!("acceptEdits")));
+        }
+        other => panic!("expected SessionUpdated, got {other:?}"),
+    }
+
+    // Confirm mock-claude actually received set_model and set_permission_mode
+    h.send(HostMessage::Prompt {
+        request_id: "p-args-after-upd".into(),
+        session_id: "s-upd".into(),
+        turn: 1,
+        blocks: vec![WireContentBlock::Text {
+            text: "scenario:args".into(),
+        }],
+    })
+    .await;
+    let mut args_out = String::new();
+    loop {
+        match h.recv().await {
+            PluginMessage::Event {
+                body: WireEventBody::MessageDelta { text },
+                ..
+            } => args_out.push_str(&text),
+            PluginMessage::Event { .. } => {}
+            PluginMessage::TurnCompleted { error, .. } => {
+                assert_eq!(error, None);
+                break;
+            }
+            other => panic!("unexpected during args prompt: {other:?}"),
+        }
+    }
+    assert!(args_out.contains("model=claude-opus-4-6"), "{args_out}");
+    assert!(args_out.contains("mode=acceptEdits"), "{args_out}");
+
+    // Confirm permission_policy switched live to auto_approve (no PermissionRequest emitted)
+    h.send(HostMessage::Prompt {
+        request_id: "p-perm-after-upd".into(),
+        session_id: "s-upd".into(),
+        turn: 2,
+        blocks: vec![WireContentBlock::Text {
+            text: "scenario:permission".into(),
+        }],
+    })
+    .await;
+    let mut perm_out = String::new();
+    loop {
+        match h.recv().await {
+            PluginMessage::PermissionRequest { .. } => {
+                panic!("auto_approve after session_update must not prompt host");
+            }
+            PluginMessage::Event {
+                body: WireEventBody::MessageDelta { text },
+                ..
+            } => perm_out.push_str(&text),
+            PluginMessage::Event { .. } => {}
+            PluginMessage::TurnCompleted { error, .. } => {
+                assert_eq!(error, None);
+                break;
+            }
+            other => panic!("unexpected during permission prompt: {other:?}"),
+        }
+    }
+    assert!(perm_out.starts_with("ALLOWED:echo hi:"), "{perm_out}");
+
+    // Reject changing launch-only effort mid-session
+    h.send(HostMessage::SessionUpdate {
+        request_id: "upd-effort".into(),
+        session_id: "s-upd".into(),
+        options: BTreeMap::from([("effort".into(), json!("max"))]),
+        permission_policy: None,
+    })
+    .await;
+    match h.recv().await {
+        PluginMessage::SessionUpdated {
+            request_id, error, ..
+        } => {
+            assert_eq!(request_id, "upd-effort");
+            assert!(error.unwrap_or_default().contains("effort"));
+        }
+        other => panic!("expected SessionUpdated effort error, got {other:?}"),
+    }
+
+    // Reject invalid permission_policy and unknown session
+    h.send(HostMessage::SessionUpdate {
+        request_id: "upd-bad-pol".into(),
+        session_id: "s-upd".into(),
+        options: BTreeMap::new(),
+        permission_policy: Some("bogus".into()),
+    })
+    .await;
+    match h.recv().await {
+        PluginMessage::SessionUpdated {
+            request_id, error, ..
+        } => {
+            assert_eq!(request_id, "upd-bad-pol");
+            assert!(error.is_some());
+        }
+        other => panic!("expected SessionUpdated policy error, got {other:?}"),
+    }
+
+    h.send(HostMessage::SessionUpdate {
+        request_id: "upd-missing".into(),
+        session_id: "not-open".into(),
+        options: BTreeMap::new(),
+        permission_policy: None,
+    })
+    .await;
+    match h.recv().await {
+        PluginMessage::SessionUpdated {
+            request_id, error, ..
+        } => {
+            assert_eq!(request_id, "upd-missing");
+            assert!(error.unwrap_or_default().contains("not open"));
+        }
+        other => panic!("expected SessionUpdated missing error, got {other:?}"),
+    }
+
+    h.stop_and_wait().await;
+}

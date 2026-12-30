@@ -20,6 +20,28 @@ pub enum ConfigError {
     Invalid(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionPolicy {
+    Manual,
+    AutoApprove,
+    AutoApproveReads,
+    DenyAll,
+}
+
+impl PermissionPolicy {
+    pub fn parse(raw: &str) -> Result<Self, ConfigError> {
+        match raw.trim() {
+            "manual" | "ask" => Ok(Self::Manual),
+            "auto_approve" | "auto" | "allow_all" => Ok(Self::AutoApprove),
+            "auto_approve_reads" => Ok(Self::AutoApproveReads),
+            "deny_all" | "deny" | "auto_deny" => Ok(Self::DenyAll),
+            other => Err(ConfigError::Invalid(format!(
+                "invalid permission policy '{other}' (expected manual|auto_approve|auto_approve_reads|deny_all)"
+            ))),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginConfig {
     pub box_url: String,
@@ -221,5 +243,23 @@ mod tests {
 
         let unknown = base.merge_overlay(&BTreeMap::from([("extra".into(), json!(1))]));
         assert!(unknown.is_err());
+
+        assert_eq!(
+            PermissionPolicy::parse("manual").unwrap(),
+            PermissionPolicy::Manual
+        );
+        assert_eq!(
+            PermissionPolicy::parse("auto_approve").unwrap(),
+            PermissionPolicy::AutoApprove
+        );
+        assert_eq!(
+            PermissionPolicy::parse("auto_approve_reads").unwrap(),
+            PermissionPolicy::AutoApproveReads
+        );
+        assert_eq!(
+            PermissionPolicy::parse("deny_all").unwrap(),
+            PermissionPolicy::DenyAll
+        );
+        assert!(PermissionPolicy::parse("invalid").is_err());
     }
 }

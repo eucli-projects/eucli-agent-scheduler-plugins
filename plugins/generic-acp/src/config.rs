@@ -31,11 +31,11 @@ pub enum PermissionPolicy {
 
 impl PermissionPolicy {
     pub fn parse(raw: &str) -> Result<Self, ConfigError> {
-        match raw {
-            "manual" => Ok(Self::Manual),
-            "auto_approve" => Ok(Self::AutoApprove),
+        match raw.trim() {
+            "manual" | "ask" => Ok(Self::Manual),
+            "auto_approve" | "auto" | "allow_all" => Ok(Self::AutoApprove),
             "auto_approve_reads" => Ok(Self::AutoApproveReads),
-            "auto_deny" => Ok(Self::AutoDeny),
+            "auto_deny" | "deny_all" | "deny" => Ok(Self::AutoDeny),
             other => Err(ConfigError::InvalidPermissionPolicy {
                 policy: other.to_string(),
             }),

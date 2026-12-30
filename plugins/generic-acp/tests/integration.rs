@@ -376,9 +376,13 @@ async fn full_lifecycle_options_multimodal_plan_tools_and_steer_rejection() {
         .await;
     let (mut saw_plan, mut saw_thought, mut saw_start, mut saw_out, mut saw_done, mut saw_usage) =
         (false, false, false, false, false, false);
+    let mut saw_commands_notice = false;
     loop {
         match plugin.recv().await {
             PluginMessage::Event { body, .. } => match body {
+                WireEventBody::Notice { message, .. } if message.contains("available commands") => {
+                    saw_commands_notice = true;
+                }
                 WireEventBody::PlanUpdated { entries } => {
                     assert_eq!(entries.len(), 2);
                     saw_plan = true;
@@ -421,6 +425,10 @@ async fn full_lifecycle_options_multimodal_plan_tools_and_steer_rejection() {
         }
     }
     assert!(saw_plan && saw_thought && saw_start && saw_out && saw_done && saw_usage);
+    assert!(
+        !saw_commands_notice,
+        "available_commands_update must not emit chat Notice spam"
+    );
 
     plugin
         .send(HostMessage::SessionClose {
@@ -1257,6 +1265,227 @@ async fn soft_warns_and_continues_on_untested_acp_protocol_version() {
         }
     }
     assert!(reply.contains("best effort turn"), "got: {reply}");
+
+    plugin.stop().await;
+}
+
+#[tokio::test]
+async fn session_update_applies_aliased_options_policy_and_rejects_command_change() {
+    let tmp = tempdir().unwrap();
+    let mut plugin = PluginHarness::spawn().await;
+    let cfg = BTreeMap::from([
+        ("command".into(), json!([mock_acp_bin()])),
+        (
+            "optionAliases".into(),
+            json!({"model": "model_id", "effort": "reasoning_effort", "mode": "approval_mode"}),
+        ),
+        (
+            "valueAliases".into(),
+            json!({"effort": {"high": "max"}, "mode": {"plan": "read-only"}}),
+        ),
+    ]);
+    plugin.hello(tmp.path(), cfg).await;
+
+    plugin
+        .send(HostMessage::SessionOpen {
+            request_id: "open-upd".into(),
+            session_id: "s-upd".into(),
+            mode: SessionOpenMode::New,
+            external_session_id: None,
+            cwd: tmp.path().display().to_string(),
+            options: BTreeMap::new(),
+            env: BTreeMap::new(),
+            permission_policy: "manual".into(),
+            plugin_config: BTreeMap::new(),
+        })
+        .await;
+    assert!(matches!(
+        plugin.recv().await,
+        PluginMessage::SessionOpened { error: None, .. }
+    ));
+
+    // Live mid-session update with optionAliases, valueAliases, and permission_policy
+    plugin
+        .send(HostMessage::SessionUpdate {
+            request_id: "upd-1".into(),
+            session_id: "s-upd".into(),
+            options: BTreeMap::from([
+                ("model".into(), json!("mock-model-2")),
+                ("effort".into(), json!("high")),
+                ("mode".into(), json!("plan")),
+            ]),
+            permission_policy: Some("auto_approve".into()),
+        })
+        .await;
+    match plugin.recv().await {
+        PluginMessage::SessionUpdated {
+            request_id,
+            session_id,
+            applied_options,
+            options,
+            error,
+        } => {
+            assert_eq!(request_id, "upd-1");
+            assert_eq!(session_id, "s-upd");
+            assert_eq!(error, None);
+            assert_eq!(applied_options.get("model"), Some(&json!("mock-model-2")));
+            assert_eq!(applied_options.get("effort"), Some(&json!("max")));
+            assert_eq!(applied_options.get("mode"), Some(&json!("read-only")));
+
+            let model_opt = options.iter().find(|o| o.id == "model_id").unwrap();
+            assert_eq!(model_opt.current_value, Some(json!("mock-model-2")));
+            let effort_opt = options.iter().find(|o| o.id == "reasoning_effort").unwrap();
+            assert_eq!(effort_opt.current_value, Some(json!("max")));
+            let mode_opt = options.iter().find(|o| o.id == "approval_mode").unwrap();
+            assert_eq!(mode_opt.current_value, Some(json!("read-only")));
+        }
+        other => panic!("expected SessionUpdated, got {other:?}"),
+    }
+
+    // Confirm updated ACP state reached mock agent
+    plugin
+        .send(HostMessage::Prompt {
+            request_id: "p-state".into(),
+            session_id: "s-upd".into(),
+            turn: 1,
+            blocks: vec![WireContentBlock::Text {
+                text: "[state]".into(),
+            }],
+        })
+        .await;
+    let mut state_reply = String::new();
+    loop {
+        match plugin.recv().await {
+            PluginMessage::Event {
+                body: WireEventBody::MessageDelta { text },
+                ..
+            } => state_reply.push_str(&text),
+            PluginMessage::TurnCompleted { error, .. } => {
+                assert_eq!(error, None);
+                break;
+            }
+            PluginMessage::Event { .. } => {}
+            other => panic!("unexpected during state check: {other:?}"),
+        }
+    }
+    assert!(
+        state_reply.contains("model_id=mock-model-2"),
+        "got: {state_reply}"
+    );
+    assert!(
+        state_reply.contains("reasoning_effort=max"),
+        "got: {state_reply}"
+    );
+    assert!(
+        state_reply.contains("approval_mode=read-only"),
+        "got: {state_reply}"
+    );
+
+    // Confirm permission_policy switched live to auto_approve
+    plugin
+        .send(HostMessage::Prompt {
+            request_id: "p-perm".into(),
+            session_id: "s-upd".into(),
+            turn: 2,
+            blocks: vec![WireContentBlock::Text {
+                text: "[permission]".into(),
+            }],
+        })
+        .await;
+    let mut perm_reply = String::new();
+    loop {
+        match plugin.recv().await {
+            PluginMessage::PermissionRequest { .. } => {
+                panic!("auto_approve after session_update must not prompt host");
+            }
+            PluginMessage::Event {
+                body: WireEventBody::MessageDelta { text },
+                ..
+            } => perm_reply.push_str(&text),
+            PluginMessage::TurnCompleted { error, .. } => {
+                assert_eq!(error, None);
+                break;
+            }
+            PluginMessage::Event { .. } => {}
+            other => panic!("unexpected during perm check: {other:?}"),
+        }
+    }
+    assert!(
+        perm_reply.contains("selected:allow_once"),
+        "got: {perm_reply}"
+    );
+
+    // Reject changing launch-only command option mid-session
+    plugin
+        .send(HostMessage::SessionUpdate {
+            request_id: "upd-cmd".into(),
+            session_id: "s-upd".into(),
+            options: BTreeMap::from([("command".into(), json!(["other-acp"]))]),
+            permission_policy: None,
+        })
+        .await;
+    match plugin.recv().await {
+        PluginMessage::SessionUpdated {
+            request_id, error, ..
+        } => {
+            assert_eq!(request_id, "upd-cmd");
+            assert!(error.unwrap_or_default().contains("command"));
+        }
+        other => panic!("expected SessionUpdated command error, got {other:?}"),
+    }
+
+    // Reject disallowed option value, invalid policy, and missing session
+    plugin
+        .send(HostMessage::SessionUpdate {
+            request_id: "upd-bad-val".into(),
+            session_id: "s-upd".into(),
+            options: BTreeMap::from([("model".into(), json!("nonexistent"))]),
+            permission_policy: None,
+        })
+        .await;
+    assert!(matches!(
+        plugin.recv().await,
+        PluginMessage::SessionUpdated {
+            request_id,
+            error: Some(_),
+            ..
+        } if request_id == "upd-bad-val"
+    ));
+
+    plugin
+        .send(HostMessage::SessionUpdate {
+            request_id: "upd-bad-pol".into(),
+            session_id: "s-upd".into(),
+            options: BTreeMap::new(),
+            permission_policy: Some("bogus".into()),
+        })
+        .await;
+    assert!(matches!(
+        plugin.recv().await,
+        PluginMessage::SessionUpdated {
+            request_id,
+            error: Some(_),
+            ..
+        } if request_id == "upd-bad-pol"
+    ));
+
+    plugin
+        .send(HostMessage::SessionUpdate {
+            request_id: "upd-missing".into(),
+            session_id: "does-not-exist".into(),
+            options: BTreeMap::new(),
+            permission_policy: None,
+        })
+        .await;
+    match plugin.recv().await {
+        PluginMessage::SessionUpdated {
+            request_id, error, ..
+        } => {
+            assert_eq!(request_id, "upd-missing");
+            assert!(error.unwrap_or_default().contains("not open"));
+        }
+        other => panic!("expected SessionUpdated missing error, got {other:?}"),
+    }
 
     plugin.stop().await;
 }

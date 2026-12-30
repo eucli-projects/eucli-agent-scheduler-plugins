@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
@@ -6,24 +6,35 @@ use uuid::Uuid;
 
 use crate::claude_wire::{
     AnthropicUserMessage, CanUseToolRequest, ClaudeResultMessage, ClaudeStdinMessage,
-    ClaudeStdoutMessage, ElicitationControlRequest, InboundControlRequest, OutboundControlRequest,
+    ClaudeStdoutMessage, ElicitationControlRequest, InboundControlRequest,
+    InboundControlResponseBody, InitializeResponseData, OutboundControlRequest,
     OutboundControlResponseBody, decode_claude_stdout, encode_claude_stdin,
 };
 use crate::compat::{UpstreamVersionStatus, check_upstream_version};
+use crate::config::{
+    EffectiveSessionOptions, PermissionPolicy, PluginConfig, validate_live_permission_mode,
+};
 use crate::control_mapper::{
-    build_elicitation_response, build_permission_response, default_permission_options,
-    map_elicitation_fields, permission_title,
+    build_elicitation_response, build_option_descriptors, build_permission_response,
+    default_permission_options, map_elicitation_fields, permission_title,
 };
 use crate::mapper::{
     TurnStreamState, map_assistant_message, map_content_blocks, map_result_message,
     map_stream_event, map_system_event, map_user_tool_results,
 };
 use crate::process::ClaudeProcess;
-use crate::protocol::{PluginEnvelope, PluginMessage, WireContentBlock, WireEventBody};
+use crate::protocol::{
+    PluginEnvelope, PluginMessage, WireContentBlock, WireEventBody, WireOptionDescriptor,
+};
 
 pub type OutboxTx = mpsc::UnboundedSender<PluginEnvelope>;
 
 pub enum SessionCommand {
+    Update {
+        request_id: String,
+        options: BTreeMap<String, Value>,
+        permission_policy: Option<String>,
+    },
     Prompt {
         request_id: String,
         turn: u64,
@@ -67,41 +78,71 @@ struct PendingElicitation {
     claude_request_id: String,
 }
 
+enum ControlUpdateKind {
+    SetModel(String),
+    SetPermissionMode(String),
+}
+
+struct PendingControlStep {
+    control_request_id: String,
+    kind: ControlUpdateKind,
+}
+
+struct ActiveSessionUpdate {
+    request_id: String,
+    pending_policy: Option<PermissionPolicy>,
+    steps: VecDeque<PendingControlStep>,
+    in_flight: Option<PendingControlStep>,
+    applied_options: BTreeMap<String, Value>,
+}
+
+pub struct SessionActorInit {
+    pub session_id: String,
+    pub permission_policy: PermissionPolicy,
+    pub init_data: InitializeResponseData,
+    pub plugin_config: PluginConfig,
+    pub effective: EffectiveSessionOptions,
+    pub proc: ClaudeProcess,
+    pub outbox: OutboxTx,
+}
+
 pub struct SessionActor {
     session_id: String,
-    permission_policy: String,
-    init_reported_version: Option<String>,
+    permission_policy: PermissionPolicy,
+    init_data: InitializeResponseData,
+    plugin_config: PluginConfig,
+    effective: EffectiveSessionOptions,
     compat_checked: bool,
     proc: ClaudeProcess,
     outbox: OutboxTx,
     active_turn: Option<ActiveTurn>,
+    active_update: Option<ActiveSessionUpdate>,
+    update_queue: VecDeque<ActiveSessionUpdate>,
     pending_permissions: HashMap<String, PendingPermission>,
     pending_elicitations: HashMap<String, PendingElicitation>,
 }
 
 impl SessionActor {
-    pub fn new(
-        session_id: String,
-        permission_policy: String,
-        init_reported_version: Option<String>,
-        proc: ClaudeProcess,
-        outbox: OutboxTx,
-    ) -> Self {
+    pub fn new(init: SessionActorInit) -> Self {
         Self {
-            session_id,
-            permission_policy,
-            init_reported_version,
+            session_id: init.session_id,
+            permission_policy: init.permission_policy,
+            init_data: init.init_data,
+            plugin_config: init.plugin_config,
+            effective: init.effective,
             compat_checked: false,
-            proc,
-            outbox,
+            proc: init.proc,
+            outbox: init.outbox,
             active_turn: None,
+            active_update: None,
+            update_queue: VecDeque::new(),
             pending_permissions: HashMap::new(),
             pending_elicitations: HashMap::new(),
         }
     }
 
     pub async fn run(mut self, mut cmd_rx: mpsc::UnboundedReceiver<SessionCommand>) {
-        if let Some(version) = self.init_reported_version.take() {
+        if let Some(version) = self.init_data.claude_code_version.clone() {
             self.check_upstream_compat(Some(&version), false);
         }
         let mut close_reply = None;
@@ -124,6 +165,7 @@ impl SessionActor {
                 }
             }
         }
+        self.fail_pending_updates("session closed before update completed");
         self.proc.shutdown().await;
         if let Some(reply) = close_reply {
             let _ = reply.send(());
@@ -132,6 +174,14 @@ impl SessionActor {
 
     async fn handle_command(&mut self, cmd: SessionCommand) {
         match cmd {
+            SessionCommand::Update {
+                request_id,
+                options,
+                permission_policy,
+            } => {
+                self.handle_session_update(request_id, options, permission_policy)
+                    .await;
+            }
             SessionCommand::Prompt {
                 request_id,
                 turn,
@@ -316,10 +366,236 @@ impl SessionActor {
                 self.pending_elicitations
                     .retain(|_, e| e.claude_request_id != request_id);
             }
-            ClaudeStdoutMessage::ControlResponse { .. }
-            | ClaudeStdoutMessage::KeepAlive
-            | ClaudeStdoutMessage::Other => {}
+            ClaudeStdoutMessage::ControlResponse { response } => {
+                self.handle_control_response(response).await;
+            }
+            ClaudeStdoutMessage::KeepAlive | ClaudeStdoutMessage::Other => {}
         }
+    }
+
+    fn current_wire_options(&self) -> Vec<WireOptionDescriptor> {
+        build_option_descriptors(&self.init_data, &self.plugin_config, Some(&self.effective))
+    }
+
+    async fn handle_session_update(
+        &mut self,
+        request_id: String,
+        options: BTreeMap<String, Value>,
+        permission_policy: Option<String>,
+    ) {
+        let parsed_policy = match permission_policy {
+            Some(raw) => match PermissionPolicy::parse(&raw) {
+                Ok(policy) => Some(policy),
+                Err(err) => {
+                    self.emit_update_error(request_id, BTreeMap::new(), err.to_string());
+                    return;
+                }
+            },
+            None => None,
+        };
+
+        let (steps, applied_options) = match self.plan_option_updates(&options) {
+            Ok(planned) => planned,
+            Err(err) => {
+                self.emit_update_error(request_id, BTreeMap::new(), err);
+                return;
+            }
+        };
+
+        if steps.is_empty() {
+            if let Some(policy) = parsed_policy {
+                self.permission_policy = policy;
+            }
+            self.emit(PluginMessage::SessionUpdated {
+                request_id,
+                session_id: self.session_id.clone(),
+                applied_options,
+                options: self.current_wire_options(),
+                error: None,
+            });
+            return;
+        }
+
+        self.update_queue.push_back(ActiveSessionUpdate {
+            request_id,
+            pending_policy: parsed_policy,
+            steps,
+            in_flight: None,
+            applied_options,
+        });
+        self.advance_session_updates().await;
+    }
+
+    fn plan_option_updates(
+        &self,
+        options: &BTreeMap<String, Value>,
+    ) -> Result<(VecDeque<PendingControlStep>, BTreeMap<String, Value>), String> {
+        let mut steps = VecDeque::new();
+        let mut applied = BTreeMap::new();
+        for (key, value) in options {
+            let val = parse_non_empty_option_str(key, value)?;
+            match key.as_str() {
+                "model" => steps.push_back(PendingControlStep {
+                    control_request_id: format!("upd-{}", Uuid::new_v4()),
+                    kind: ControlUpdateKind::SetModel(val),
+                }),
+                "permission_mode" => {
+                    validate_live_permission_mode(&val)?;
+                    steps.push_back(PendingControlStep {
+                        control_request_id: format!("upd-{}", Uuid::new_v4()),
+                        kind: ControlUpdateKind::SetPermissionMode(val),
+                    });
+                }
+                "effort" => {
+                    if self.effective.effort.as_deref() != Some(val.as_str()) {
+                        return Err(
+                            "option 'effort' can only be configured when starting a Claude Code session"
+                                .into(),
+                        );
+                    }
+                    applied.insert(key.clone(), Value::String(val));
+                }
+                "output_style" => {
+                    let current = self
+                        .effective
+                        .output_style
+                        .as_deref()
+                        .unwrap_or(self.init_data.output_style.as_str());
+                    if current != val {
+                        return Err(
+                            "option 'output_style' cannot be changed mid-session in Claude Code"
+                                .into(),
+                        );
+                    }
+                    applied.insert(key.clone(), Value::String(val));
+                }
+                other => {
+                    return Err(format!(
+                        "unsupported session option '{other}' for Claude Code"
+                    ));
+                }
+            }
+        }
+        Ok((steps, applied))
+    }
+
+    async fn advance_session_updates(&mut self) {
+        loop {
+            if self.active_update.is_none() {
+                self.active_update = self.update_queue.pop_front();
+            }
+            let Some(update) = self.active_update.as_mut() else {
+                return;
+            };
+            if update.in_flight.is_some() {
+                return;
+            }
+            let Some(step) = update.steps.pop_front() else {
+                let finished = self.active_update.take().expect("active update present");
+                if let Some(policy) = finished.pending_policy {
+                    self.permission_policy = policy;
+                }
+                self.emit(PluginMessage::SessionUpdated {
+                    request_id: finished.request_id,
+                    session_id: self.session_id.clone(),
+                    applied_options: finished.applied_options,
+                    options: self.current_wire_options(),
+                    error: None,
+                });
+                continue;
+            };
+            let request = match &step.kind {
+                ControlUpdateKind::SetModel(model) => OutboundControlRequest::SetModel {
+                    model: Some(model.clone()),
+                },
+                ControlUpdateKind::SetPermissionMode(mode) => {
+                    OutboundControlRequest::SetPermissionMode { mode: mode.clone() }
+                }
+            };
+            let msg = ClaudeStdinMessage::ControlRequest {
+                request_id: step.control_request_id.clone(),
+                request,
+            };
+            if let Err(err) = self.write_claude(&msg).await {
+                let failed = self.active_update.take().expect("active update present");
+                self.emit_update_error(failed.request_id, failed.applied_options, err);
+                continue;
+            }
+            if let Some(active) = self.active_update.as_mut() {
+                active.in_flight = Some(step);
+            }
+            return;
+        }
+    }
+
+    async fn handle_control_response(&mut self, response: InboundControlResponseBody) {
+        let matches = self.active_update.as_ref().is_some_and(|upd| {
+            upd.in_flight
+                .as_ref()
+                .is_some_and(|step| step.control_request_id == response.request_id())
+        });
+        if !matches {
+            return;
+        }
+        let step = self
+            .active_update
+            .as_mut()
+            .and_then(|upd| upd.in_flight.take())
+            .expect("matched in_flight step");
+        match response {
+            InboundControlResponseBody::Success { .. } => {
+                if let Some(upd) = self.active_update.as_mut() {
+                    match step.kind {
+                        ControlUpdateKind::SetModel(model) => {
+                            self.effective.model = Some(model.clone());
+                            self.effective.explicit_model = Some(model.clone());
+                            upd.applied_options
+                                .insert("model".into(), Value::String(model));
+                        }
+                        ControlUpdateKind::SetPermissionMode(mode) => {
+                            self.effective.permission_mode = Some(mode.clone());
+                            self.effective.explicit_permission_mode = Some(mode.clone());
+                            upd.applied_options
+                                .insert("permission_mode".into(), Value::String(mode));
+                        }
+                    }
+                }
+                self.advance_session_updates().await;
+            }
+            InboundControlResponseBody::Error { error, .. } => {
+                let failed = self.active_update.take().expect("active update present");
+                self.emit_update_error(
+                    failed.request_id,
+                    failed.applied_options,
+                    format!("claude control_request failed: {error}"),
+                );
+                self.advance_session_updates().await;
+            }
+        }
+    }
+
+    fn fail_pending_updates(&mut self, message: &str) {
+        if let Some(active) = self.active_update.take() {
+            self.emit_update_error(active.request_id, active.applied_options, message.into());
+        }
+        while let Some(queued) = self.update_queue.pop_front() {
+            self.emit_update_error(queued.request_id, queued.applied_options, message.into());
+        }
+    }
+
+    fn emit_update_error(
+        &self,
+        request_id: String,
+        applied_options: BTreeMap<String, Value>,
+        error: String,
+    ) {
+        self.emit(PluginMessage::SessionUpdated {
+            request_id,
+            session_id: self.session_id.clone(),
+            applied_options,
+            options: self.current_wire_options(),
+            error: Some(error),
+        });
     }
 
     fn complete_turn(&mut self, res: ClaudeResultMessage) {
@@ -362,25 +638,30 @@ impl SessionActor {
     }
 
     async fn handle_can_use_tool(&mut self, claude_request_id: String, req: CanUseToolRequest) {
-        if self.permission_policy == "auto_approve" {
-            let resp = build_permission_response(
-                true,
-                Some("allow_once"),
-                None,
-                &req.input,
-                &req.tool_use_id,
-            );
-            self.send_control_success(claude_request_id, resp).await;
-            return;
-        }
-        if self.permission_policy == "deny_all" {
-            let resp = build_permission_response(
-                false,
-                Some("deny"),
-                Some("Denied by session policy"),
-                &req.input,
-                &req.tool_use_id,
-            );
+        let auto_decision = match self.permission_policy {
+            PermissionPolicy::AutoApprove => Some(true),
+            PermissionPolicy::DenyAll => Some(false),
+            PermissionPolicy::AutoApproveReads => Some(is_read_only_tool(&req.tool_name)),
+            PermissionPolicy::Manual => None,
+        };
+        if let Some(allow) = auto_decision {
+            let resp = if allow {
+                build_permission_response(
+                    true,
+                    Some("allow_once"),
+                    None,
+                    &req.input,
+                    &req.tool_use_id,
+                )
+            } else {
+                build_permission_response(
+                    false,
+                    Some("deny"),
+                    Some("Denied by session policy"),
+                    &req.input,
+                    &req.tool_use_id,
+                )
+            };
             self.send_control_success(claude_request_id, resp).await;
             return;
         }
@@ -511,6 +792,7 @@ impl SessionActor {
     }
 
     fn fail_active_turn_with_message(&mut self, message: String) {
+        self.fail_pending_updates(&message);
         if let Some(active) = self.active_turn.take() {
             self.emit(PluginMessage::TurnCompleted {
                 request_id: Some(active.request_id),
@@ -573,4 +855,22 @@ impl SessionActor {
     fn emit(&self, message: PluginMessage) {
         let _ = self.outbox.send(PluginEnvelope::new(message));
     }
+}
+
+fn parse_non_empty_option_str(key: &str, value: &Value) -> Result<String, String> {
+    let text = value
+        .as_str()
+        .ok_or_else(|| format!("session option '{key}' must be a string"))?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(format!("session option '{key}' must not be empty"));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn is_read_only_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "Read" | "Glob" | "Grep" | "WebFetch" | "WebSearch"
+    )
 }

@@ -3,7 +3,7 @@
   "id": "eucli-box",
   "name": "Eucli Box Native Direct Bridge",
   "description": "Connects directly to a running eucli-box daemon over its native HTTP and WebSocket gateway API without ACP.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "schedulerCompatibility": ">=0.2.0, <1.0.0",
   "upstreamCompatibility": {
     "target": "eucli-box",

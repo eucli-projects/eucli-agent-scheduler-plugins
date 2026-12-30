@@ -46,7 +46,8 @@ fn assert_manifest_upstream_compatibility(doc: &Value) {
 fn assert_manifest_identity_and_semver(doc: &Value) {
     assert_eq!(doc["protocolVersion"], json!(PLUGIN_PROTOCOL_VERSION));
     assert_eq!(doc["id"], json!(PLUGIN_ID));
-    assert_eq!(doc["version"], json!("0.1.0"));
+    assert_eq!(doc["version"], json!("0.1.1"));
+    assert_eq!(doc["version"], json!(env!("CARGO_PKG_VERSION")));
     Version::parse(doc["version"].as_str().unwrap()).expect("version must be valid semver");
 
     let compat = doc["schedulerCompatibility"].as_str().unwrap();

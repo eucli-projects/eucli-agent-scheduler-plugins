@@ -1,13 +1,16 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use chrono::{SecondsFormat, Utc};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
+use uuid::Uuid;
 
 use crate::box_client::{BoxClient, BoxWsStream};
-use crate::box_types::{BoxRunEvent, BoxRunRequest};
+use crate::box_types::{BoxRunEvent, BoxRunRequest, BoxToolConfirmation};
+use crate::config::PermissionPolicy;
 use crate::mapper::{TurnEventTranslator, TurnTerminalOutcome, extract_run_failure};
 use crate::protocol::{PluginEnvelope, PluginMessage, WireEventBody};
 
@@ -37,6 +40,7 @@ pub struct TurnLaunch {
     pub request_id: String,
     pub session_id: String,
     pub turn: u64,
+    pub permission_policy: Arc<Mutex<PermissionPolicy>>,
     pub run_req: BoxRunRequest,
 }
 
@@ -77,6 +81,7 @@ async fn run_prompt_turn(
         request_id,
         session_id,
         turn,
+        permission_policy,
         run_req,
     } = launch;
 
@@ -143,7 +148,15 @@ async fn run_prompt_turn(
                         }
                         let mapped = translator.translate(&ev);
                         for msg in mapped.messages {
-                            let _ = outbound.send(PluginEnvelope::new(msg));
+                            dispatch_translated_message(
+                                &client,
+                                &outbound,
+                                &permission_policy,
+                                &session_id,
+                                turn,
+                                msg,
+                            )
+                            .await;
                         }
                         if let Some(terminal) = mapped.terminal {
                             ws_pump.abort();
@@ -271,4 +284,72 @@ pub fn send_turn_error(
         usage: None,
         error: Some(error),
     }));
+}
+
+async fn dispatch_translated_message(
+    client: &BoxClient,
+    outbound: &mpsc::UnboundedSender<PluginEnvelope>,
+    permission_policy: &Arc<Mutex<PermissionPolicy>>,
+    session_id: &str,
+    turn: u64,
+    msg: PluginMessage,
+) {
+    if let PluginMessage::PermissionRequest {
+        ref request_id,
+        ref title,
+        ref kind,
+        ..
+    } = msg
+    {
+        let policy = *permission_policy.lock().await;
+        let auto_allow = match policy {
+            PermissionPolicy::Manual => None,
+            PermissionPolicy::AutoApprove => Some(true),
+            PermissionPolicy::DenyAll => Some(false),
+            PermissionPolicy::AutoApproveReads => {
+                Some(matches!(kind.as_deref(), Some("read" | "search")))
+            }
+        };
+        if let Some(allow) = auto_allow {
+            let confirmation = BoxToolConfirmation {
+                id: format!("confirm-{}", Uuid::new_v4()),
+                decision_id: request_id.clone(),
+                approved: allow,
+                remember_for_session: false,
+                reason: format!(
+                    "{} by session policy {policy:?}",
+                    if allow { "approved" } else { "denied" }
+                ),
+                created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            };
+            if let Err(err) = client.submit_tool_confirmation(&confirmation).await {
+                let _ = outbound.send(PluginEnvelope::new(PluginMessage::Event {
+                    session_id: session_id.to_string(),
+                    turn: Some(turn),
+                    body: WireEventBody::Notice {
+                        level: "warn".into(),
+                        message: format!(
+                            "failed to auto-submit eucli-box tool confirmation '{request_id}': {err}"
+                        ),
+                    },
+                    raw: None,
+                }));
+            } else {
+                let _ = outbound.send(PluginEnvelope::new(PluginMessage::Event {
+                    session_id: session_id.to_string(),
+                    turn: Some(turn),
+                    body: WireEventBody::Notice {
+                        level: "info".into(),
+                        message: format!(
+                            "permission '{title}' {} by policy {policy:?}",
+                            if allow { "approved" } else { "denied" }
+                        ),
+                    },
+                    raw: None,
+                }));
+            }
+            return;
+        }
+    }
+    let _ = outbound.send(PluginEnvelope::new(msg));
 }

@@ -13,7 +13,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::acp_elicitation;
-use crate::acp_map::{self, AcpConfigOption, OUTPUT_LIMIT};
+use crate::acp_map::{self, AcpConfigOption, OUTPUT_LIMIT, OptionDispatchKind};
 use crate::acp_session::{StderrTail, describe_acp_error, format_process_error};
 use crate::config::{PermissionPolicy, PluginConfig};
 use crate::protocol::{
@@ -440,16 +440,21 @@ pub(crate) fn cancel_turn_pending(
 pub(crate) fn apply_option_update_only(update: &Value, options: &mut Vec<AcpConfigOption>) {
     match update.get("sessionUpdate").and_then(Value::as_str) {
         Some("config_option_update") => {
-            let legacy: Vec<AcpConfigOption> =
-                options.iter().filter(|o| o.legacy_mode).cloned().collect();
+            let legacy: Vec<AcpConfigOption> = options
+                .iter()
+                .filter(|o| o.dispatch != OptionDispatchKind::ConfigOption)
+                .cloned()
+                .collect();
             let parsed = acp_map::parse_config_options(update);
             if !parsed.is_empty() {
                 *options = parsed;
-                if !options
-                    .iter()
-                    .any(|o| o.id == "mode" || o.category.as_deref() == Some("mode"))
-                {
-                    options.extend(legacy);
+                for item in legacy {
+                    let duplicate = options.iter().any(|o| {
+                        o.id == item.id || (o.category.is_some() && o.category == item.category)
+                    });
+                    if !duplicate {
+                        options.push(item);
+                    }
                 }
             }
         }

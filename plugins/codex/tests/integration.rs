@@ -932,3 +932,192 @@ fn manifest_and_default_config_stay_aligned_with_code() {
     assert_eq!(parsed.approval_policy.as_deref(), Some("on-request"));
     assert_eq!(parsed.sandbox_mode.as_deref(), Some("workspace-write"));
 }
+
+#[tokio::test]
+async fn session_update_updates_turn_options_descriptors_and_permission_policy() {
+    let dir = tempdir().expect("tempdir");
+    let mut h = PluginHarness::spawn().await;
+    h.hello(&dir.path().to_string_lossy(), MOCK_CODEX_BIN).await;
+
+    h.send(HostMessage::SessionOpen {
+        request_id: "open-upd".into(),
+        session_id: "s-upd".into(),
+        mode: SessionOpenMode::New,
+        external_session_id: None,
+        cwd: dir.path().to_string_lossy().into_owned(),
+        options: BTreeMap::from([("model".into(), json!("gpt-5.3-codex"))]),
+        env: BTreeMap::new(),
+        permission_policy: "manual".into(),
+        plugin_config: BTreeMap::new(),
+    })
+    .await;
+    match h.recv().await {
+        PluginMessage::SessionOpened { options, error, .. } => {
+            assert_eq!(error, None);
+            let model_opt = options.iter().find(|o| o.id == "model").expect("model");
+            assert_eq!(model_opt.choices.len(), 2);
+            assert_eq!(model_opt.current_value, Some(json!("gpt-5.3-codex")));
+        }
+        other => panic!("expected SessionOpened, got {other:?}"),
+    }
+
+    // Update model, effort, approval_policy, sandbox, and permission_policy live
+    h.send(HostMessage::SessionUpdate {
+        request_id: "upd-1".into(),
+        session_id: "s-upd".into(),
+        options: BTreeMap::from([
+            ("model".into(), json!("gpt-5.3-codex-spark")),
+            ("effort".into(), json!("xhigh")),
+            ("approval_policy".into(), json!("never")),
+            ("sandbox".into(), json!("read-only")),
+        ]),
+        permission_policy: Some("auto_approve".into()),
+    })
+    .await;
+    match h.recv().await {
+        PluginMessage::SessionUpdated {
+            request_id,
+            session_id,
+            applied_options,
+            options,
+            error,
+        } => {
+            assert_eq!(request_id, "upd-1");
+            assert_eq!(session_id, "s-upd");
+            assert_eq!(error, None);
+            assert_eq!(
+                applied_options.get("model"),
+                Some(&json!("gpt-5.3-codex-spark"))
+            );
+            assert_eq!(applied_options.get("effort"), Some(&json!("xhigh")));
+            assert_eq!(
+                applied_options.get("approval_policy"),
+                Some(&json!("never"))
+            );
+            assert_eq!(applied_options.get("sandbox"), Some(&json!("read-only")));
+
+            let model_opt = options.iter().find(|o| o.id == "model").unwrap();
+            assert_eq!(model_opt.choices.len(), 2);
+            assert_eq!(model_opt.current_value, Some(json!("gpt-5.3-codex-spark")));
+            let effort_opt = options.iter().find(|o| o.id == "effort").unwrap();
+            assert_eq!(effort_opt.current_value, Some(json!("xhigh")));
+            let approval_opt = options.iter().find(|o| o.id == "approval_policy").unwrap();
+            assert_eq!(approval_opt.current_value, Some(json!("never")));
+            let sandbox_opt = options.iter().find(|o| o.id == "sandbox").unwrap();
+            assert_eq!(sandbox_opt.current_value, Some(json!("read-only")));
+        }
+        other => panic!("expected SessionUpdated, got {other:?}"),
+    }
+
+    // Verify next turn/start transmits all updated parameters over JSON-RPC
+    h.send(HostMessage::Prompt {
+        request_id: "p-echo".into(),
+        session_id: "s-upd".into(),
+        turn: 1,
+        blocks: vec![WireContentBlock::Text {
+            text: "SCENARIO:ECHO_TURN_PARAMS".into(),
+        }],
+    })
+    .await;
+    let mut echoed = String::new();
+    loop {
+        match h.recv().await {
+            PluginMessage::Event {
+                body: WireEventBody::MessageDelta { text },
+                ..
+            } => echoed.push_str(&text),
+            PluginMessage::TurnCompleted { error, .. } => {
+                assert_eq!(error, None);
+                break;
+            }
+            other => panic!("unexpected during echo turn: {other:?}"),
+        }
+    }
+    assert_eq!(
+        echoed,
+        "model=gpt-5.3-codex-spark|effort=xhigh|approval=never|sandbox=readOnly"
+    );
+
+    // Verify permission_policy switched live to auto_approve
+    h.send(HostMessage::Prompt {
+        request_id: "p-perm".into(),
+        session_id: "s-upd".into(),
+        turn: 2,
+        blocks: vec![WireContentBlock::Text {
+            text: "SCENARIO:APPROVAL_CMD".into(),
+        }],
+    })
+    .await;
+    let mut perm_out = String::new();
+    loop {
+        match h.recv().await {
+            PluginMessage::PermissionRequest { .. } => {
+                panic!("auto_approve after session_update must not prompt host");
+            }
+            PluginMessage::Event {
+                body: WireEventBody::MessageDelta { text },
+                ..
+            } => perm_out.push_str(&text),
+            PluginMessage::TurnCompleted { error, .. } => {
+                assert_eq!(error, None);
+                break;
+            }
+            other => panic!("unexpected during auto_approve turn: {other:?}"),
+        }
+    }
+    assert_eq!(perm_out, "cmd_decision=accept");
+
+    // Reject invalid sandbox, invalid policy, unknown option, and missing session
+    h.send(HostMessage::SessionUpdate {
+        request_id: "upd-bad-sandbox".into(),
+        session_id: "s-upd".into(),
+        options: BTreeMap::from([("sandbox".into(), json!("unlimited"))]),
+        permission_policy: None,
+    })
+    .await;
+    match h.recv().await {
+        PluginMessage::SessionUpdated {
+            request_id, error, ..
+        } => {
+            assert_eq!(request_id, "upd-bad-sandbox");
+            assert!(error.unwrap_or_default().contains("sandbox"));
+        }
+        other => panic!("expected SessionUpdated error, got {other:?}"),
+    }
+
+    h.send(HostMessage::SessionUpdate {
+        request_id: "upd-bad-policy".into(),
+        session_id: "s-upd".into(),
+        options: BTreeMap::new(),
+        permission_policy: Some("bogus".into()),
+    })
+    .await;
+    match h.recv().await {
+        PluginMessage::SessionUpdated {
+            request_id, error, ..
+        } => {
+            assert_eq!(request_id, "upd-bad-policy");
+            assert!(error.is_some());
+        }
+        other => panic!("expected SessionUpdated policy error, got {other:?}"),
+    }
+
+    h.send(HostMessage::SessionUpdate {
+        request_id: "upd-missing".into(),
+        session_id: "no-such".into(),
+        options: BTreeMap::new(),
+        permission_policy: None,
+    })
+    .await;
+    match h.recv().await {
+        PluginMessage::SessionUpdated {
+            request_id, error, ..
+        } => {
+            assert_eq!(request_id, "upd-missing");
+            assert!(error.unwrap_or_default().contains("not open"));
+        }
+        other => panic!("expected SessionUpdated missing error, got {other:?}"),
+    }
+
+    h.stop_and_wait().await;
+}

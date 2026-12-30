@@ -24,6 +24,37 @@ pub enum ConfigError {
     InvalidValue { key: String, reason: String },
     #[error("resume mode requires a non-empty externalSessionId")]
     MissingResumeSessionId,
+    #[error(
+        "invalid permission policy '{0}' (expected manual|auto_approve|auto_approve_reads|deny_all)"
+    )]
+    InvalidPermissionPolicy(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionPolicy {
+    Manual,
+    AutoApprove,
+    AutoApproveReads,
+    DenyAll,
+}
+
+impl PermissionPolicy {
+    pub fn parse(raw: &str) -> Result<Self, ConfigError> {
+        match raw.trim() {
+            "manual" | "ask" => Ok(Self::Manual),
+            "auto_approve" | "auto" | "allow_all" => Ok(Self::AutoApprove),
+            "auto_approve_reads" => Ok(Self::AutoApproveReads),
+            "deny_all" | "deny" | "auto_deny" => Ok(Self::DenyAll),
+            other => Err(ConfigError::InvalidPermissionPolicy(other.to_string())),
+        }
+    }
+}
+
+pub fn validate_live_permission_mode(mode: &str) -> Result<(), String> {
+    if mode.trim().is_empty() || !VALID_PERMISSION_MODES.contains(&mode) {
+        return Err(format!("unsupported permission_mode '{mode}'"));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,6 +365,27 @@ mod tests {
         assert!(matches!(
             PluginConfig::from_map(&bad_mode),
             Err(ConfigError::InvalidValue { key, .. }) if key == "permissionMode"
+        ));
+
+        assert_eq!(
+            PermissionPolicy::parse("manual").unwrap(),
+            PermissionPolicy::Manual
+        );
+        assert_eq!(
+            PermissionPolicy::parse("auto_approve").unwrap(),
+            PermissionPolicy::AutoApprove
+        );
+        assert_eq!(
+            PermissionPolicy::parse("auto_approve_reads").unwrap(),
+            PermissionPolicy::AutoApproveReads
+        );
+        assert_eq!(
+            PermissionPolicy::parse("deny_all").unwrap(),
+            PermissionPolicy::DenyAll
+        );
+        assert!(matches!(
+            PermissionPolicy::parse("invalid"),
+            Err(ConfigError::InvalidPermissionPolicy(_))
         ));
     }
 

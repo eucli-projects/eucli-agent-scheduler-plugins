@@ -3,7 +3,7 @@
   "id": "generic-acp",
   "name": "Generic ACP Bridge",
   "description": "Universal standard ACP v1 subprocess bridge plugin for eucli-agent-scheduler.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "schedulerCompatibility": ">=0.2.0, <1.0.0",
   "upstreamCompatibility": {
     "target": "acp-agent",

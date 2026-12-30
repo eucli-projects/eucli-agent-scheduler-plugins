@@ -28,7 +28,11 @@ fn manifest_json_matches_central_protocol_v1_contract() {
         manifest["name"].as_str(),
         Some("Claude Code Native Stream-JSON Plugin")
     );
-    assert_eq!(manifest["version"].as_str(), Some("0.1.0"));
+    assert_eq!(manifest["version"].as_str(), Some("0.1.1"));
+    assert_eq!(
+        manifest["version"].as_str(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
     assert_eq!(
         manifest["schedulerCompatibility"].as_str(),
         Some(">=0.2.0, <1.0.0")

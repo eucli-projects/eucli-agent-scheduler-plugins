@@ -38,6 +38,11 @@ pub struct SessionOpenOutcome {
 
 #[derive(Debug)]
 pub enum SessionCommand {
+    Update {
+        request_id: String,
+        options: BTreeMap<String, Value>,
+        permission_policy: Option<String>,
+    },
     Prompt {
         request_id: String,
         turn: u64,
@@ -143,6 +148,7 @@ async fn run_session_task(
         acp_session_id: handshaked.acp_session_id,
         caps: handshaked.caps,
         policy: launch.permission_policy,
+        plugin_config: launch.plugin_config,
         settings,
         options: handshaked.options,
         rpc,

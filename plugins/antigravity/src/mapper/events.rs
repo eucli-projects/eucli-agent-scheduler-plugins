@@ -27,7 +27,7 @@ pub fn map_session_update(update: &Value) -> Vec<WireEventBody> {
         "plan" | "plan_update" => map_plan_update(update),
         "config_option_update" => map_config_option_update(update),
         "current_mode_update" => map_current_mode_update(update),
-        "available_commands_update" => map_available_commands_update(update),
+        "available_commands_update" => Vec::new(),
         "usage_update" => map_usage_update(update),
         "notice" => map_notice_update(update),
         _ => Vec::new(),
@@ -168,24 +168,6 @@ fn map_current_mode_update(update: &Value) -> Vec<WireEventBody> {
         }],
         _ => Vec::new(),
     }
-}
-
-fn map_available_commands_update(update: &Value) -> Vec<WireEventBody> {
-    let names: Vec<&str> = update
-        .get("availableCommands")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|cmd| str_at(cmd, "name"))
-        .collect();
-    vec![WireEventBody::Notice {
-        level: "info".into(),
-        message: if names.is_empty() {
-            "available commands updated".into()
-        } else {
-            format!("available commands: {}", names.join(", "))
-        },
-    }]
 }
 
 fn map_usage_update(update: &Value) -> Vec<WireEventBody> {
@@ -332,5 +314,20 @@ mod tests {
                 message: "mode updated to auto".into(),
             }]
         );
+    }
+
+    #[test]
+    fn suppresses_available_commands_update_without_chat_notice_spam() {
+        let with_commands = json!({
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": [{ "name": "review" }, { "name": "plan" }]
+        });
+        assert!(map_session_update(&with_commands).is_empty());
+
+        let empty_commands = json!({
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": []
+        });
+        assert!(map_session_update(&empty_commands).is_empty());
     }
 }
