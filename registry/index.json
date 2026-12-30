@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-27T21:20:25Z",
+  "updatedAt": "2026-12-30T13:58:37Z",
   "plugins": [
     {
       "id": "antigravity",
@@ -51,6 +51,52 @@
               "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/antigravity-v0.1.0/antigravity-0.1.0-windows-x86_64.zip",
               "sha256": "5f00ab7bad1af5b367bf9dd76a54bda41ee50ebd5d6a64fc17c3ca01d48f878f",
               "sizeBytes": 1303210
+            }
+          ]
+        },
+        {
+          "version": "0.1.1",
+          "publishedAt": "2026-12-30T13:58:37Z",
+          "schedulerCompatibility": ">=0.2.0, <1.0.0",
+          "protocolVersion": 1,
+          "capabilities": {
+            "commands": true,
+            "configOptions": true,
+            "elicitation": false,
+            "multimodalImage": true,
+            "plan": true,
+            "resume": true,
+            "steering": false,
+            "usage": true
+          },
+          "upstreamCompatibility": {
+            "target": "antigravity-cli",
+            "protocol": "agy-acp-v1",
+            "verifiedVersion": "1.6.4",
+            "testedRange": ">=1.6.0, <1.7.0",
+            "policy": "warn-on-untested"
+          },
+          "artifacts": [
+            {
+              "os": "linux",
+              "arch": "aarch64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/antigravity-v0.1.1/antigravity-0.1.1-linux-aarch64.zip",
+              "sha256": "f03e994031ed751adb34c056b60bd25d883b12cc21e0eaa74b30595d1919f33b",
+              "sizeBytes": 1588042
+            },
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/antigravity-v0.1.1/antigravity-0.1.1-linux-x86_64.zip",
+              "sha256": "2e96bb68a3bcf3178604aa51528bcc6a97796ee2623470ac3800ec5e8c817d73",
+              "sizeBytes": 1576760
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/antigravity-v0.1.1/antigravity-0.1.1-windows-x86_64.zip",
+              "sha256": "f4c3851a3bdd5621667ce3f601241dc4879408a2ae71e630c7c5faf0e29ed34e",
+              "sizeBytes": 1322655
             }
           ]
         }
@@ -107,6 +153,52 @@
               "sizeBytes": 792706
             }
           ]
+        },
+        {
+          "version": "0.1.1",
+          "publishedAt": "2026-12-30T13:58:37Z",
+          "schedulerCompatibility": ">=0.2.0, <1.0.0",
+          "protocolVersion": 1,
+          "capabilities": {
+            "commands": true,
+            "configOptions": true,
+            "elicitation": true,
+            "multimodalImage": true,
+            "plan": true,
+            "resume": true,
+            "steering": true,
+            "usage": true
+          },
+          "upstreamCompatibility": {
+            "target": "claude-code-cli",
+            "protocol": "claude-stream-json-control-v1",
+            "verifiedVersion": "2.1.332",
+            "testedRange": ">=2.1.0, <2.2.0",
+            "policy": "warn-on-untested"
+          },
+          "artifacts": [
+            {
+              "os": "linux",
+              "arch": "aarch64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/claude-code-v0.1.1/claude-code-0.1.1-linux-aarch64.zip",
+              "sha256": "f19d4ac74b393c3325b9d071fd786550837bd9e64894b664aca44c19cc9cc903",
+              "sizeBytes": 1012751
+            },
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/claude-code-v0.1.1/claude-code-0.1.1-linux-x86_64.zip",
+              "sha256": "6dccc847d50a79f523ab08ad84427075f22f635b932485858be4c872549b53da",
+              "sizeBytes": 1016581
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/claude-code-v0.1.1/claude-code-0.1.1-windows-x86_64.zip",
+              "sha256": "2a94ac9d69df53599aba834eba1a7d4e1067c79fd765471dcda26f3ccb325e11",
+              "sizeBytes": 819370
+            }
+          ]
         }
       ]
     },
@@ -159,6 +251,52 @@
               "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/codex-v0.1.0/codex-0.1.0-windows-x86_64.zip",
               "sha256": "214b6b8befe6d3016c553fb6f9b664b1a0f9520fef60028905cb9a504bc5c1ab",
               "sizeBytes": 1140879
+            }
+          ]
+        },
+        {
+          "version": "0.1.1",
+          "publishedAt": "2026-12-30T13:58:37Z",
+          "schedulerCompatibility": ">=0.2.0, <1.0.0",
+          "protocolVersion": 1,
+          "capabilities": {
+            "commands": false,
+            "configOptions": true,
+            "elicitation": true,
+            "multimodalImage": true,
+            "plan": true,
+            "resume": true,
+            "steering": true,
+            "usage": true
+          },
+          "upstreamCompatibility": {
+            "target": "codex-cli",
+            "protocol": "codex-app-server-v2",
+            "verifiedVersion": "0.172.0",
+            "testedRange": ">=0.172.0, <0.173.0",
+            "policy": "warn-on-untested"
+          },
+          "artifacts": [
+            {
+              "os": "linux",
+              "arch": "aarch64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/codex-v0.1.1/codex-0.1.1-linux-aarch64.zip",
+              "sha256": "6f612e65dd9ebffb9617b40694d6daea37177be53b18afd3f582749b2791c968",
+              "sizeBytes": 1371960
+            },
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/codex-v0.1.1/codex-0.1.1-linux-x86_64.zip",
+              "sha256": "4cd3915d771fdcf0bf1bd5130e8ee4025c2db78b7446b21af12faf2903e937ad",
+              "sizeBytes": 1367777
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/codex-v0.1.1/codex-0.1.1-windows-x86_64.zip",
+              "sha256": "a71f87af7ace3c24bd3d2e202598cb9f7ba60664d92eca929c2938d8a083797d",
+              "sizeBytes": 1161432
             }
           ]
         }
@@ -215,6 +353,52 @@
               "sizeBytes": 1625993
             }
           ]
+        },
+        {
+          "version": "0.1.1",
+          "publishedAt": "2026-12-30T13:58:37Z",
+          "schedulerCompatibility": ">=0.2.0, <1.0.0",
+          "protocolVersion": 1,
+          "capabilities": {
+            "commands": false,
+            "configOptions": true,
+            "elicitation": false,
+            "multimodalImage": true,
+            "plan": false,
+            "resume": true,
+            "steering": false,
+            "usage": true
+          },
+          "upstreamCompatibility": {
+            "target": "eucli-box",
+            "protocol": "eucli-box-gateway-http-ws-v1",
+            "verifiedVersion": "0.1.0",
+            "testedRange": ">=0.1.0, <1.0.0",
+            "policy": "warn-on-untested"
+          },
+          "artifacts": [
+            {
+              "os": "linux",
+              "arch": "aarch64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/eucli-box-v0.1.1/eucli-box-0.1.1-linux-aarch64.zip",
+              "sha256": "5741ae462e73392ca33bdb6170403df2ac176bdb0ebead3b5c9ca0354c40ab89",
+              "sizeBytes": 1972004
+            },
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/eucli-box-v0.1.1/eucli-box-0.1.1-linux-x86_64.zip",
+              "sha256": "eaaf40deb4786259b93d963275eefafb28de1d037bac2944b75d01dcbd71158e",
+              "sizeBytes": 1946884
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/eucli-box-v0.1.1/eucli-box-0.1.1-windows-x86_64.zip",
+              "sha256": "d924c09bbfa3c807cb5af46aed8f7bb7758e2e3766d4065900c552b0b082c677",
+              "sizeBytes": 1654543
+            }
+          ]
         }
       ]
     },
@@ -267,6 +451,52 @@
               "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/generic-acp-v0.1.0/generic-acp-0.1.0-windows-x86_64.zip",
               "sha256": "a6894449646faab9c1d066112d142af02ce4e3ec02c879fe0fd42fe14adb303e",
               "sizeBytes": 2809065
+            }
+          ]
+        },
+        {
+          "version": "0.1.1",
+          "publishedAt": "2026-12-30T13:58:37Z",
+          "schedulerCompatibility": ">=0.2.0, <1.0.0",
+          "protocolVersion": 1,
+          "capabilities": {
+            "commands": true,
+            "configOptions": true,
+            "elicitation": true,
+            "multimodalImage": true,
+            "plan": true,
+            "resume": true,
+            "steering": false,
+            "usage": true
+          },
+          "upstreamCompatibility": {
+            "target": "acp-agent",
+            "protocol": "acp-v1",
+            "verifiedVersion": "1",
+            "testedRange": "1",
+            "policy": "warn-on-untested"
+          },
+          "artifacts": [
+            {
+              "os": "linux",
+              "arch": "aarch64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/generic-acp-v0.1.1/generic-acp-0.1.1-linux-aarch64.zip",
+              "sha256": "864ac90e860b17d44afc6750387a565f9bc1ac33121cc33dc768decf73579099",
+              "sizeBytes": 3288345
+            },
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/generic-acp-v0.1.1/generic-acp-0.1.1-linux-x86_64.zip",
+              "sha256": "63703cde029b362548a04ebb3a1f91bbb8f44c18129d83bde5c6e7efe13ded15",
+              "sizeBytes": 3290597
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/generic-acp-v0.1.1/generic-acp-0.1.1-windows-x86_64.zip",
+              "sha256": "df8bb784362119ce422c2666194c347ee0eb86ae93bbef490a74ce41175aafde",
+              "sizeBytes": 2853920
             }
           ]
         }
