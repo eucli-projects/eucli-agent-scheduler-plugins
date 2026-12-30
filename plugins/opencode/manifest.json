@@ -1,0 +1,110 @@
+{
+  "protocolVersion": 1,
+  "id": "opencode",
+  "name": "OpenCode Native ACP Plugin",
+  "description": "Official first-party OpenCode native ACP v1 subprocess bridge plugin for eucli-agent-scheduler.",
+  "version": "0.1.0",
+  "schedulerCompatibility": ">=0.2.0, <1.0.0",
+  "upstreamCompatibility": {
+    "target": "opencode-cli",
+    "protocol": "opencode-acp-v1",
+    "verifiedVersion": "2.6.7",
+    "testedRange": ">=2.6.0, <3.0.0",
+    "policy": "warn-on-untested"
+  },
+  "hosting": {
+    "resident": true,
+    "start": "lazy",
+    "restart": "on-failure",
+    "stopTimeoutMs": 5000
+  },
+  "binaries": [
+    {
+      "os": "windows",
+      "arch": "x86_64",
+      "path": "bin/eucli-plugin-opencode.exe"
+    },
+    {
+      "os": "windows",
+      "arch": "aarch64",
+      "path": "bin/eucli-plugin-opencode.exe"
+    },
+    {
+      "os": "linux",
+      "arch": "x86_64",
+      "path": "bin/eucli-plugin-opencode"
+    },
+    {
+      "os": "linux",
+      "arch": "aarch64",
+      "path": "bin/eucli-plugin-opencode"
+    },
+    {
+      "os": "macos",
+      "arch": "x86_64",
+      "path": "bin/eucli-plugin-opencode"
+    },
+    {
+      "os": "macos",
+      "arch": "aarch64",
+      "path": "bin/eucli-plugin-opencode"
+    }
+  ],
+  "capabilities": {
+    "resume": true,
+    "multimodalImage": true,
+    "steering": false,
+    "elicitation": false,
+    "configOptions": true,
+    "commands": true,
+    "plan": true,
+    "usage": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "command": {
+        "type": "string",
+        "default": "opencode",
+        "description": "OpenCode CLI executable name or explicit path (default: \"opencode\")."
+      },
+      "args": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [],
+        "description": "Additional CLI arguments appended to `opencode acp`."
+      },
+      "standalone": {
+        "type": "boolean",
+        "default": false,
+        "description": "Pass `--standalone` when probing `opencode models` to use a private server instead of the background service (cannot be combined with `serverUrl`; `opencode acp` already runs standalone over stdio)."
+      },
+      "serverUrl": {
+        "type": "string",
+        "default": "",
+        "description": "Optional OpenCode server URL passed via `--server <url>` when probing `opencode models` (cannot be combined with `standalone`)."
+      },
+      "defaultModel": {
+        "type": "string",
+        "default": "",
+        "description": "Default OpenCode model ID (`provider/model`) applied when a session does not explicitly select one."
+      },
+      "defaultAgent": {
+        "type": "string",
+        "default": "",
+        "description": "Default OpenCode primary agent/mode (for example `build` or `plan`) applied when a session does not explicitly select `mode` or `agent`."
+      },
+      "env": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        },
+        "default": {},
+        "description": "Environment variables injected into spawned OpenCode subprocesses (supports isolated data/config directory overrides)."
+      }
+    }
+  }
+}
