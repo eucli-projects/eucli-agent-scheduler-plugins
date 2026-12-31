@@ -28,7 +28,10 @@ fn manifest_json_matches_central_protocol_v1_contract() {
         manifest["name"].as_str(),
         Some("Claude Code Native Stream-JSON Plugin")
     );
-    assert_eq!(manifest["version"].as_str(), Some(env!("CARGO_PKG_VERSION")));
+    assert_eq!(
+        manifest["version"].as_str(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
     assert_eq!(
         manifest["version"].as_str(),
         Some(env!("CARGO_PKG_VERSION"))
