@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-31T13:55:25Z",
+  "updatedAt": "2026-12-31T13:58:02Z",
   "plugins": [
     {
       "id": "antigravity",
@@ -243,6 +243,52 @@
               "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/claude-code-v0.1.1/claude-code-0.1.1-windows-x86_64.zip",
               "sha256": "2a94ac9d69df53599aba834eba1a7d4e1067c79fd765471dcda26f3ccb325e11",
               "sizeBytes": 819370
+            }
+          ]
+        },
+        {
+          "version": "0.1.2",
+          "publishedAt": "2026-12-31T13:58:02Z",
+          "schedulerCompatibility": ">=0.2.0, <1.0.0",
+          "protocolVersion": 1,
+          "capabilities": {
+            "commands": true,
+            "configOptions": true,
+            "elicitation": true,
+            "multimodalImage": true,
+            "plan": true,
+            "resume": true,
+            "steering": true,
+            "usage": true
+          },
+          "upstreamCompatibility": {
+            "target": "claude-code-cli",
+            "protocol": "claude-stream-json-control-v1",
+            "verifiedVersion": "2.1.332",
+            "testedRange": ">=2.1.0, <2.2.0",
+            "policy": "warn-on-untested"
+          },
+          "artifacts": [
+            {
+              "os": "linux",
+              "arch": "aarch64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/claude-code-v0.1.2/claude-code-0.1.2-linux-aarch64.zip",
+              "sha256": "1ed9db0d4e4383830dd1ea984d2a7bd67c4b3ec1fc4ab40c341f06a83ea8c622",
+              "sizeBytes": 1045956
+            },
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/claude-code-v0.1.2/claude-code-0.1.2-linux-x86_64.zip",
+              "sha256": "7cde6191b07c7669f98147ffdf5493677ad1387858a31608f609ba1f6db807b0",
+              "sizeBytes": 1049682
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/claude-code-v0.1.2/claude-code-0.1.2-windows-x86_64.zip",
+              "sha256": "7827e39e5ccbfd2915fa24194c2774d323946639913ae55db291ab86df91cc8d",
+              "sizeBytes": 857958
             }
           ]
         }
