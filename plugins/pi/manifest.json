@@ -3,7 +3,7 @@
   "id": "pi",
   "name": "Pi Native RPC Plugin",
   "description": "Official native Pi coding agent plugin using Pi CLI bidirectional JSONL RPC protocol over stdio with managed JSONL session storage.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "schedulerCompatibility": ">=0.2.0, <1.0.0",
   "upstreamCompatibility": {
     "target": "pi-cli",

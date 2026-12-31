@@ -192,7 +192,7 @@ fn cli_version_and_data_migration_conform_to_contract() {
     assert!(ver_out.status.success(), "--version must exit 0");
     let ver_stdout = String::from_utf8(ver_out.stdout).expect("utf8 version");
     assert!(
-        ver_stdout.contains("0.1.0"),
+        ver_stdout.contains(env!("CARGO_PKG_VERSION")),
         "unexpected version: {ver_stdout}"
     );
 
