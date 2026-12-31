@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-30T18:30:01Z",
+  "updatedAt": "2026-12-31T13:49:10Z",
   "plugins": [
     {
       "id": "antigravity",
@@ -97,6 +97,52 @@
               "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/antigravity-v0.1.1/antigravity-0.1.1-windows-x86_64.zip",
               "sha256": "f4c3851a3bdd5621667ce3f601241dc4879408a2ae71e630c7c5faf0e29ed34e",
               "sizeBytes": 1322655
+            }
+          ]
+        },
+        {
+          "version": "0.2.0",
+          "publishedAt": "2026-12-31T13:49:10Z",
+          "schedulerCompatibility": ">=0.2.0, <1.0.0",
+          "protocolVersion": 1,
+          "capabilities": {
+            "commands": true,
+            "configOptions": true,
+            "elicitation": false,
+            "multimodalImage": true,
+            "plan": true,
+            "resume": true,
+            "steering": false,
+            "usage": true
+          },
+          "upstreamCompatibility": {
+            "target": "antigravity-cli",
+            "protocol": "agy-acp-v1",
+            "verifiedVersion": "1.6.4",
+            "testedRange": ">=1.6.0, <1.7.0",
+            "policy": "warn-on-untested"
+          },
+          "artifacts": [
+            {
+              "os": "linux",
+              "arch": "aarch64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/antigravity-v0.2.0/antigravity-0.2.0-linux-aarch64.zip",
+              "sha256": "51bcc335e1543bc2223076be349aaa13818ae7016cea2b85f9665237e456ca32",
+              "sizeBytes": 1682369
+            },
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/antigravity-v0.2.0/antigravity-0.2.0-linux-x86_64.zip",
+              "sha256": "03429baa2c12b00833f95853f16dea33a4d83195fe8bc92bca5f48caf253b8d7",
+              "sizeBytes": 1673741
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/antigravity-v0.2.0/antigravity-0.2.0-windows-x86_64.zip",
+              "sha256": "0969d4c3d23bce44ceca786f608cca568b6d8d220a6a55d7098780abe07c14bf",
+              "sizeBytes": 1424600
             }
           ]
         }
