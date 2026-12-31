@@ -14,13 +14,16 @@ use crate::pi_wire::{
     PiCommandInfo, PiInboundRecord, PiModelInfo, PiRpcCommand, PiSessionState, decode_pi_record,
     encode_pi_command,
 };
-use crate::process::{LfLineReader, PiProcess, run_cli_probe};
+use crate::process::{
+    LfLineReader, PiProcess, display_command_summary, now_rfc3339_utc, run_cli_probe,
+};
 use crate::protocol::{
     HostMessage, PLUGIN_ID, PluginCapabilities, PluginEnvelope, PluginMessage, SessionOpenMode,
-    WireEventBody, WireOptionDescriptor, decode_host_line, encode_plugin_line,
+    WireEventBody, WireManagedProcess, WireManagedProcessKind, WireOptionDescriptor,
+    decode_host_line, encode_plugin_line,
 };
 use crate::session_actor::{
-    OutboxTx, PiSessionInitData, SessionActor, SessionActorInit, SessionCommand,
+    ActorExitNotice, OutboxTx, PiSessionInitData, SessionActor, SessionActorInit, SessionCommand,
 };
 
 #[derive(Debug, Error)]
@@ -41,25 +44,64 @@ struct SessionOpenArgs {
     plugin_config: BTreeMap<String, Value>,
 }
 
+struct ManagedSessionEntry {
+    tx: mpsc::UnboundedSender<SessionCommand>,
+    process: WireManagedProcess,
+    generation: u64,
+}
+
 struct HostState {
     base_config: PluginConfig,
     data_directory: Option<PathBuf>,
-    sessions: HashMap<String, mpsc::UnboundedSender<SessionCommand>>,
+    next_generation: u64,
+    sessions: HashMap<String, ManagedSessionEntry>,
     outbox: OutboxTx,
+    exit_tx: mpsc::UnboundedSender<ActorExitNotice>,
 }
 
 impl HostState {
-    fn new(outbox: OutboxTx) -> Self {
+    fn new(outbox: OutboxTx, exit_tx: mpsc::UnboundedSender<ActorExitNotice>) -> Self {
         Self {
             base_config: PluginConfig::default(),
             data_directory: None,
+            next_generation: 1,
             sessions: HashMap::new(),
             outbox,
+            exit_tx,
         }
     }
 
     fn send(&self, message: PluginMessage) {
         let _ = self.outbox.send(PluginEnvelope::new(message));
+    }
+
+    fn emit_processes_updated(&self) {
+        let mut processes: Vec<WireManagedProcess> = self
+            .sessions
+            .values()
+            .map(|entry| entry.process.clone())
+            .collect();
+        processes.sort_by(|a, b| a.process_id.cmp(&b.process_id));
+        self.send(PluginMessage::ProcessesUpdated { processes });
+    }
+
+    fn handle_actor_exited(&mut self, notice: ActorExitNotice) {
+        let matches = self
+            .sessions
+            .get(&notice.session_id)
+            .is_some_and(|e| e.generation == notice.generation);
+        if !matches {
+            return;
+        }
+        let Some(entry) = self.sessions.remove(&notice.session_id) else {
+            return;
+        };
+        self.send(PluginMessage::SessionClosed {
+            request_id: format!("process-exit:{}", entry.process.process_id),
+            session_id: notice.session_id,
+            error: Some(notice.reason),
+        });
+        self.emit_processes_updated();
     }
 
     async fn dispatch(&mut self, msg: HostMessage) -> bool {
@@ -116,6 +158,11 @@ impl HostState {
                 session_id,
                 ..
             } => self.handle_session_close(request_id, session_id).await,
+            HostMessage::ProcessStop {
+                request_id,
+                process_id,
+                ..
+            } => self.handle_process_stop(request_id, process_id).await,
             other => self.route_session_message(other),
         }
         true
@@ -255,6 +302,8 @@ impl HostState {
                 return;
             }
         };
+        let pid = proc.pid();
+        let started_at = now_rfc3339_utc();
 
         let (init_res, compat_warning) = tokio::join!(
             initialize_pi_session(&mut proc, &plan.effective),
@@ -280,7 +329,26 @@ impl HostState {
                 let commands_notice = format_commands_notice(&init_data.commands);
 
                 let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-                self.sessions.insert(req.session_id.clone(), cmd_tx);
+                let generation = self.next_generation;
+                self.next_generation += 1;
+                let process_meta = WireManagedProcess {
+                    process_id: format!("session:{}", req.session_id),
+                    kind: WireManagedProcessKind::Session,
+                    pid,
+                    command: display_command_summary(&cfg.command),
+                    cwd: (!req.cwd.trim().is_empty()).then(|| req.cwd.clone()),
+                    session_ids: vec![req.session_id.clone()],
+                    started_at,
+                };
+                self.sessions.insert(
+                    req.session_id.clone(),
+                    ManagedSessionEntry {
+                        tx: cmd_tx,
+                        process: process_meta,
+                        generation,
+                    },
+                );
+                self.emit_processes_updated();
 
                 self.send(PluginMessage::SessionOpened {
                     request_id: req.request_id,
@@ -316,12 +384,14 @@ impl HostState {
 
                 let actor = SessionActor::new(SessionActorInit {
                     session_id: req.session_id,
+                    generation,
                     permission_policy,
                     plugin_config: cfg,
                     effective: plan.effective,
                     init_data,
                     proc,
                     outbox: self.outbox.clone(),
+                    exit_tx: self.exit_tx.clone(),
                 });
                 tokio::spawn(actor.run(cmd_rx));
             }
@@ -342,12 +412,14 @@ impl HostState {
         if self
             .sessions
             .get(&session_id)
-            .is_some_and(mpsc::UnboundedSender::is_closed)
+            .is_some_and(|entry| entry.tx.is_closed())
         {
             self.sessions.remove(&session_id);
+            self.emit_processes_updated();
         }
-        if let Some(tx) = self.sessions.get(&session_id)
-            && tx
+        if let Some(entry) = self.sessions.get(&session_id)
+            && entry
+                .tx
                 .send(SessionCommand::Update {
                     request_id: request_id.clone(),
                     options,
@@ -367,15 +439,59 @@ impl HostState {
     }
 
     async fn handle_session_close(&mut self, request_id: String, session_id: String) {
-        if let Some(tx) = self.sessions.remove(&session_id) {
+        if let Some(entry) = self.sessions.remove(&session_id) {
             let (reply_tx, reply_rx) = oneshot::channel();
-            if tx.send(SessionCommand::Close { reply: reply_tx }).is_ok() {
+            if entry
+                .tx
+                .send(SessionCommand::Close { reply: reply_tx })
+                .is_ok()
+            {
                 let _ = reply_rx.await;
             }
+            self.emit_processes_updated();
         }
         self.send(PluginMessage::SessionClosed {
             request_id,
             session_id,
+            error: None,
+        });
+    }
+
+    async fn handle_process_stop(&mut self, request_id: String, process_id: String) {
+        let target_sid = self
+            .sessions
+            .iter()
+            .find(|(_, entry)| entry.process.process_id == process_id)
+            .map(|(sid, _)| sid.clone());
+        let Some(session_id) = target_sid else {
+            self.send(PluginMessage::ProcessStopped {
+                request_id,
+                process_id,
+                stopped: false,
+                error: None,
+            });
+            return;
+        };
+        if let Some(entry) = self.sessions.remove(&session_id) {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            if entry
+                .tx
+                .send(SessionCommand::Close { reply: reply_tx })
+                .is_ok()
+            {
+                let _ = reply_rx.await;
+            }
+        }
+        self.send(PluginMessage::SessionClosed {
+            request_id: format!("process-stop:{process_id}"),
+            session_id,
+            error: None,
+        });
+        self.emit_processes_updated();
+        self.send(PluginMessage::ProcessStopped {
+            request_id,
+            process_id,
+            stopped: true,
             error: None,
         });
     }
@@ -402,8 +518,9 @@ impl HostState {
                 turn,
                 blocks,
             } => {
-                if let Some(tx) = self.sessions.get(&session_id)
-                    && tx
+                if let Some(entry) = self.sessions.get(&session_id)
+                    && entry
+                        .tx
                         .send(SessionCommand::Steer {
                             request_id: request_id.clone(),
                             turn,
@@ -455,8 +572,8 @@ impl HostState {
     }
 
     fn forward_or_error(&self, session_id: &str, request_id: Option<String>, cmd: SessionCommand) {
-        if let Some(tx) = self.sessions.get(session_id)
-            && tx.send(cmd).is_ok()
+        if let Some(entry) = self.sessions.get(session_id)
+            && entry.tx.send(cmd).is_ok()
         {
             return;
         }
@@ -470,9 +587,13 @@ impl HostState {
 
     async fn close_all_sessions(&mut self) {
         let drained: Vec<_> = self.sessions.drain().collect();
-        for (_, tx) in drained {
+        for (_, entry) in drained {
             let (reply_tx, reply_rx) = oneshot::channel();
-            if tx.send(SessionCommand::Close { reply: reply_tx }).is_ok() {
+            if entry
+                .tx
+                .send(SessionCommand::Close { reply: reply_tx })
+                .is_ok()
+            {
                 let _ = reply_rx.await;
             }
         }
@@ -760,27 +881,39 @@ pub async fn run_stdio_runtime() -> Result<(), RuntimeError> {
         }
     });
 
-    let mut host = HostState::new(outbox_tx);
+    let (exit_tx, mut exit_rx) = mpsc::unbounded_channel::<ActorExitNotice>();
+    let mut host = HostState::new(outbox_tx, exit_tx);
     let mut stdin_frames = LfLineReader::new(BufReader::new(io::stdin()));
 
-    while let Some(line) = stdin_frames.next_frame().await? {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let envelope = match decode_host_line(&line) {
-            Ok(env) => env,
-            Err(err) => {
-                host.send(PluginMessage::Error {
-                    request_id: None,
-                    session_id: None,
-                    code: "protocol_error".into(),
-                    message: err.to_string(),
-                });
-                continue;
+    loop {
+        tokio::select! {
+            biased;
+            Some(exited) = exit_rx.recv() => {
+                host.handle_actor_exited(exited);
             }
-        };
-        if !host.dispatch(envelope.message).await {
-            break;
+            next_frame = stdin_frames.next_frame() => {
+                let Some(line) = next_frame? else {
+                    break;
+                };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let envelope = match decode_host_line(&line) {
+                    Ok(env) => env,
+                    Err(err) => {
+                        host.send(PluginMessage::Error {
+                            request_id: None,
+                            session_id: None,
+                            code: "protocol_error".into(),
+                            message: err.to_string(),
+                        });
+                        continue;
+                    }
+                };
+                if !host.dispatch(envelope.message).await {
+                    break;
+                }
+            }
         }
     }
 

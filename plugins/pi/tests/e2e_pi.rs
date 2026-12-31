@@ -110,15 +110,21 @@ impl PluginHarness {
     }
 
     async fn recv(&mut self) -> PluginMessage {
-        let mut line = String::new();
-        let n = timeout(Duration::from_secs(15), self.stdout.read_line(&mut line))
-            .await
-            .expect("timed out waiting for plugin message")
-            .expect("read plugin stdout");
-        assert!(n > 0, "plugin stdout reached unexpected EOF");
-        decode_plugin_line(&line)
-            .expect("decode plugin envelope")
-            .message
+        loop {
+            let mut line = String::new();
+            let n = timeout(Duration::from_secs(15), self.stdout.read_line(&mut line))
+                .await
+                .expect("timed out waiting for plugin message")
+                .expect("read plugin stdout");
+            assert!(n > 0, "plugin stdout reached unexpected EOF");
+            let msg = decode_plugin_line(&line)
+                .expect("decode plugin envelope")
+                .message;
+            if matches!(msg, PluginMessage::ProcessesUpdated { .. }) {
+                continue;
+            }
+            return msg;
+        }
     }
 
     async fn hello(&mut self, command: &Path, extra_config: BTreeMap<String, Value>) {
@@ -159,9 +165,15 @@ impl PluginHarness {
             request_id: "stop-1".into(),
         })
         .await;
-        match self.recv().await {
-            PluginMessage::Stopped { request_id } => assert_eq!(request_id, "stop-1"),
-            other => panic!("expected Stopped, got {other:?}"),
+        loop {
+            match self.recv().await {
+                PluginMessage::Stopped { request_id } => {
+                    assert_eq!(request_id, "stop-1");
+                    break;
+                }
+                PluginMessage::Event { .. } | PluginMessage::SessionClosed { .. } => {}
+                other => panic!("expected Stopped, got {other:?}"),
+            }
         }
         let status = timeout(Duration::from_secs(10), self.child.wait())
             .await

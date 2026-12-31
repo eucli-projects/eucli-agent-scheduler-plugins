@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use thiserror::Error;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
+use crate::codex_host::{CodexHost, CodexHostEvent, CodexHostPool};
 use crate::compat::{UpstreamCompatCheck, check_initialize_response};
 use crate::config::{
     ConfigError, PluginConfig, SessionLaunchOptions, map_permission_policy_to_approval,
@@ -20,12 +22,12 @@ use crate::options::{
     build_option_descriptors_with_current, map_content_blocks_to_user_input,
     map_sandbox_mode_to_policy,
 };
-use crate::process::{ProcessError, spawn_codex_app_server};
+use crate::process::ProcessError;
 use crate::protocol::{
     PLUGIN_VERSION, PluginEnvelope, PluginMessage, SessionOpenMode, WireContentBlock,
-    WireEventBody, WireOptionDescriptor, WireUsage,
+    WireEventBody, WireManagedProcessKind, WireOptionDescriptor, WireUsage,
 };
-use crate::rpc::{RpcClient, RpcError, RpcId, RpcInbound};
+use crate::rpc::{RpcClient, RpcError, RpcId, RpcInbound, RpcTransport};
 
 // Resource-protection ceiling for best-effort thread/unsubscribe during session close.
 const UNSUBSCRIBE_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
@@ -73,13 +75,15 @@ pub enum SessionCommand {
         answers: BTreeMap<String, Value>,
     },
     Close {
-        request_id: String,
+        done: oneshot::Sender<()>,
     },
+    ForceDetach,
 }
 
 pub struct SessionHandle {
     pub tx: mpsc::UnboundedSender<SessionCommand>,
     pub join: tokio::task::JoinHandle<()>,
+    pub host: Arc<CodexHost>,
 }
 
 pub struct OpenSessionRequest {
@@ -91,6 +95,7 @@ pub struct OpenSessionRequest {
     pub env: BTreeMap<String, String>,
     pub permission_policy: String,
     pub config: PluginConfig,
+    pub use_shared_host: bool,
 }
 
 pub struct OpenedSession {
@@ -101,7 +106,7 @@ pub struct OpenedSession {
     pub compat_warning: Option<String>,
 }
 
-pub async fn fetch_model_list(rpc: &RpcClient) -> Result<Vec<Value>, RpcError> {
+pub async fn fetch_model_list(transport: &RpcTransport) -> Result<Vec<Value>, RpcError> {
     let mut models = Vec::new();
     let mut cursor: Option<String> = None;
 
@@ -110,7 +115,7 @@ pub async fn fetch_model_list(rpc: &RpcClient) -> Result<Vec<Value>, RpcError> {
             Some(c) => json!({ "cursor": c }),
             None => json!({}),
         };
-        let resp = rpc.request("model/list", params).await?;
+        let resp = transport.request("model/list", params).await?;
         if let Some(arr) = resp.get("data").and_then(Value::as_array) {
             models.extend(arr.iter().cloned());
         }
@@ -147,6 +152,8 @@ pub async fn handshake_codex(rpc: &RpcClient) -> Result<Value, RpcError> {
 
 pub async fn open_session(
     req: OpenSessionRequest,
+    pool: CodexHostPool,
+    host_event_tx: mpsc::UnboundedSender<CodexHostEvent>,
     host_tx: mpsc::UnboundedSender<PluginEnvelope>,
 ) -> Result<OpenedSession, SessionError> {
     let resume_thread_id = validate_open_mode(req.mode, req.external_session_id.as_deref())?;
@@ -156,55 +163,56 @@ pub async fn open_session(
 
     let mut env = req.config.env.clone();
     env.extend(req.env.clone());
+    let cwd_path = (!req.cwd.trim().is_empty()).then(|| Path::new(req.cwd.as_str()));
 
-    let child = spawn_codex_app_server(
-        &req.config.command,
-        &req.config.extra_args,
-        Some(Path::new(&req.cwd)),
-        &env,
-    )?;
-    let (rpc, mut inbound_rx) = RpcClient::from_child(child)?;
+    let host = if req.use_shared_host {
+        pool.get_or_spawn_shared(&req.config, cwd_path, host_event_tx)
+            .await?
+    } else {
+        pool.spawn_isolated(&req.session_id, &req.config, cwd_path, &env, host_event_tx)
+            .await?
+    };
 
-    let open_res = async {
-        let init_resp = handshake_codex(&rpc).await?;
-        let compat_warning = evaluate_upstream_compat(&init_resp);
-        let models_data = fetch_model_list(&rpc).await?;
-        let (method, params) = build_thread_open_params(resume_thread_id, &req.cwd, &launch_opts);
-        let resp = rpc.request(method, params).await?;
-        let thread_id = resp
-            .pointer("/thread/id")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| SessionError::InvalidResponse("missing result.thread.id".into()))?
-            .to_string();
-        let applied_options = extract_applied_options(&resp, &launch_opts);
-        Ok::<_, SessionError>((thread_id, applied_options, models_data, compat_warning))
-    }
-    .await;
-
-    let (thread_id, applied_options, models_data, compat_warning) = match open_res {
-        Ok(ok) => ok,
+    let (method, params) = build_thread_open_params(resume_thread_id, &req.cwd, &launch_opts);
+    let resp = match host.transport.request(method, params).await {
+        Ok(val) => val,
         Err(err) => {
-            rpc.shutdown().await;
-            return Err(err);
+            if host.kind == WireManagedProcessKind::Session {
+                host.terminate().await;
+            }
+            return Err(SessionError::Rpc(err));
         }
     };
 
-    // Discard pre-session startup notices emitted during initialize/model/list before SessionOpened.
-    while inbound_rx.try_recv().is_ok() {}
+    let Some(thread_id) = resp
+        .pointer("/thread/id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
+        if host.kind == WireManagedProcessKind::Session {
+            host.terminate().await;
+        }
+        return Err(SessionError::InvalidResponse(
+            "missing result.thread.id".into(),
+        ));
+    };
 
+    let applied_options = extract_applied_options(&resp, &launch_opts);
+    let inbound_rx = host.register_route(thread_id.clone());
     let options =
-        build_option_descriptors_with_current(&models_data, &req.config, Some(&launch_opts));
+        build_option_descriptors_with_current(&host.models_data, &req.config, Some(&launch_opts));
+    let compat_warning = host.compat_warning.clone();
+
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let actor = SessionActor {
         session_id: req.session_id,
         thread_id: thread_id.clone(),
         cwd: req.cwd,
         plugin_config: req.config,
-        models_data,
         launch_opts,
         permission_policy: req.permission_policy,
-        rpc,
+        host: Arc::clone(&host),
         host_tx,
         active_turn: None,
         pending_permissions: HashMap::new(),
@@ -214,7 +222,11 @@ pub async fn open_session(
     let join = tokio::spawn(actor.run(cmd_rx, inbound_rx));
 
     Ok(OpenedSession {
-        handle: SessionHandle { tx: cmd_tx, join },
+        handle: SessionHandle {
+            tx: cmd_tx,
+            join,
+            host,
+        },
         external_session_id: thread_id,
         applied_options,
         options,
@@ -339,10 +351,9 @@ struct SessionActor {
     thread_id: String,
     cwd: String,
     plugin_config: PluginConfig,
-    models_data: Vec<Value>,
     launch_opts: SessionLaunchOptions,
     permission_policy: String,
-    rpc: RpcClient,
+    host: Arc<CodexHost>,
     host_tx: mpsc::UnboundedSender<PluginEnvelope>,
     active_turn: Option<ActiveTurn>,
     pending_permissions: HashMap<String, PendingApproval>,
@@ -356,20 +367,24 @@ impl SessionActor {
         mut cmd_rx: mpsc::UnboundedReceiver<SessionCommand>,
         mut inbound_rx: mpsc::UnboundedReceiver<RpcInbound>,
     ) {
-        let mut close_request_id: Option<String> = None;
+        let mut close_done: Option<oneshot::Sender<()>> = None;
+        let mut graceful_close = false;
         loop {
             tokio::select! {
                 cmd = cmd_rx.recv() => match cmd {
-                    None => break,
-                    Some(SessionCommand::Close { request_id }) => {
-                        close_request_id = Some(request_id);
+                    None | Some(SessionCommand::ForceDetach) => break,
+                    Some(SessionCommand::Close { done }) => {
+                        close_done = Some(done);
+                        graceful_close = true;
                         break;
                     }
                     Some(other) => self.handle_command(other).await,
                 },
                 inbound = inbound_rx.recv() => match inbound {
                     None => {
-                        self.handle_child_disconnect();
+                        if !self.host.was_intentionally_stopped() {
+                            self.handle_child_disconnect();
+                        }
                         break;
                     }
                     Some(msg) => self.handle_inbound(msg),
@@ -377,22 +392,19 @@ impl SessionActor {
             }
         }
 
-        let _ = tokio::time::timeout(
-            UNSUBSCRIBE_SHUTDOWN_GRACE,
-            self.rpc
-                .request("thread/unsubscribe", json!({ "threadId": self.thread_id })),
-        )
-        .await;
-        let host_tx = self.host_tx;
-        let session_id = self.session_id;
-        self.rpc.shutdown().await;
+        if graceful_close && self.host.is_alive() {
+            let _ = tokio::time::timeout(
+                UNSUBSCRIBE_SHUTDOWN_GRACE,
+                self.host
+                    .transport
+                    .request("thread/unsubscribe", json!({ "threadId": self.thread_id })),
+            )
+            .await;
+        }
+        self.host.unregister_route(&self.thread_id);
 
-        if let Some(request_id) = close_request_id {
-            let _ = host_tx.send(PluginEnvelope::new(PluginMessage::SessionClosed {
-                request_id,
-                session_id,
-                error: None,
-            }));
+        if let Some(done) = close_done {
+            let _ = done.send(());
         }
     }
 
@@ -424,7 +436,7 @@ impl SessionActor {
                 status,
                 answers,
             } => self.handle_elicitation_response(&request_id, &status, &answers),
-            SessionCommand::Close { .. } => {}
+            SessionCommand::Close { .. } | SessionCommand::ForceDetach => {}
         }
     }
 
@@ -442,7 +454,7 @@ impl SessionActor {
         }
 
         let params = self.build_turn_start_params(&blocks);
-        match self.rpc.request("turn/start", params).await {
+        match self.host.transport.request("turn/start", params).await {
             Ok(resp) => {
                 let codex_turn_id = resp
                     .pointer("/turn/id")
@@ -512,7 +524,7 @@ impl SessionActor {
             return;
         };
 
-        let transport = self.rpc.transport();
+        let transport = self.host.transport.clone();
         let host_tx = self.host_tx.clone();
         let session_id = self.session_id.clone();
         let params = json!({
@@ -540,7 +552,7 @@ impl SessionActor {
         let Some(active) = &self.active_turn else {
             return;
         };
-        let transport = self.rpc.transport();
+        let transport = self.host.transport.clone();
         let params = json!({
             "threadId": self.thread_id,
             "turnId": active.codex_turn_id,
@@ -566,7 +578,7 @@ impl SessionActor {
             return;
         };
         let result = build_approval_response(&pending.kind, allow, option_id);
-        if let Err(err) = self.rpc.respond_ok(pending.rpc_id, result) {
+        if let Err(err) = self.host.transport.respond_ok(pending.rpc_id, result) {
             tracing::warn!(%err, "failed to send approval response to codex app-server");
         }
     }
@@ -585,7 +597,7 @@ impl SessionActor {
             return;
         };
         let result = build_elicitation_response(&pending.kind, status, answers);
-        if let Err(err) = self.rpc.respond_ok(pending.rpc_id, result) {
+        if let Err(err) = self.host.transport.respond_ok(pending.rpc_id, result) {
             tracing::warn!(%err, "failed to send elicitation response to codex app-server");
         }
     }
@@ -675,7 +687,7 @@ impl SessionActor {
             params,
         ) {
             ServerRequestAction::ImmediateResponse { rpc_id, result } => {
-                if let Err(err) = self.rpc.respond_ok(rpc_id, result) {
+                if let Err(err) = self.host.transport.respond_ok(rpc_id, result) {
                     tracing::warn!(%err, "failed to send immediate policy approval response");
                 }
             }
@@ -696,7 +708,7 @@ impl SessionActor {
                 self.send_host(host_message);
             }
             ServerRequestAction::UnsupportedMethod { rpc_id, method } => {
-                let _ = self.rpc.respond_error(
+                let _ = self.host.transport.respond_error(
                     rpc_id,
                     -32601,
                     format!("unsupported codex server request: {method}"),
@@ -706,7 +718,7 @@ impl SessionActor {
     }
 
     fn handle_child_disconnect(&mut self) {
-        let stderr = self.rpc.stderr_snapshot();
+        let stderr = self.host.transport.stderr_snapshot();
         let message = if stderr.is_empty() {
             "codex app-server exited unexpectedly".to_string()
         } else {
@@ -735,7 +747,7 @@ impl SessionActor {
 
     fn current_wire_options(&self) -> Vec<WireOptionDescriptor> {
         build_option_descriptors_with_current(
-            &self.models_data,
+            &self.host.models_data,
             &self.plugin_config,
             Some(&self.launch_opts),
         )

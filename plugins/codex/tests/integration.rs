@@ -48,14 +48,19 @@ impl PluginHarness {
     }
 
     async fn recv(&mut self) -> PluginMessage {
-        let mut line = String::new();
-        let n = tokio::time::timeout(Duration::from_secs(10), self.stdout.read_line(&mut line))
-            .await
-            .expect("timeout waiting for plugin output")
-            .expect("read plugin stdout");
-        assert!(n > 0, "plugin stdout closed unexpectedly");
-        let env: PluginEnvelope = decode_plugin_line(&line).expect("decode plugin envelope");
-        env.message
+        loop {
+            let mut line = String::new();
+            let n = tokio::time::timeout(Duration::from_secs(10), self.stdout.read_line(&mut line))
+                .await
+                .expect("timeout waiting for plugin output")
+                .expect("read plugin stdout");
+            assert!(n > 0, "plugin stdout closed unexpectedly");
+            let env: PluginEnvelope = decode_plugin_line(&line).expect("decode plugin envelope");
+            if matches!(env.message, PluginMessage::ProcessesUpdated { .. }) {
+                continue;
+            }
+            return env.message;
+        }
     }
 
     async fn hello(&mut self, data_dir: &str, command: &str) {

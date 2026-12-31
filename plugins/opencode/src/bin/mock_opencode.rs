@@ -1,11 +1,10 @@
+use std::collections::HashMap;
 use std::env;
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
 use serde_json::{Value, json};
-
-const PERMISSION_REQUEST_ID: u64 = 901;
 
 fn append_trace(entry: &Value) {
     let Ok(path) = env::var("MOCK_OPENCODE_TRACE_FILE") else {
@@ -79,39 +78,36 @@ fn run_models(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-struct MockState {
-    session_id: String,
+#[derive(Clone)]
+struct MockSession {
+    cwd: String,
     model: String,
     effort: String,
     mode: String,
-    custom_option_ids: bool,
-    legacy_mode_only: bool,
 }
 
-impl MockState {
-    fn new() -> Self {
+impl MockSession {
+    fn new(cwd: String) -> Self {
         Self {
-            session_id: "ses_opencode_mock_1".into(),
+            cwd,
             model: "anthropic/claude-sonnet-4-6".into(),
             effort: "default".into(),
             mode: "build".into(),
-            custom_option_ids: env::var("MOCK_OPENCODE_CUSTOM_OPTION_IDS").is_ok(),
-            legacy_mode_only: env::var("MOCK_OPENCODE_LEGACY_OPTIONS").is_ok(),
         }
     }
 
-    fn config_options(&self) -> Value {
-        let model_id = if self.custom_option_ids {
+    fn config_options(&self, custom_option_ids: bool) -> Value {
+        let model_id = if custom_option_ids {
             "opencode_model"
         } else {
             "model"
         };
-        let effort_id = if self.custom_option_ids {
+        let effort_id = if custom_option_ids {
             "reasoning_variant"
         } else {
             "effort"
         };
-        let mode_id = if self.custom_option_ids {
+        let mode_id = if custom_option_ids {
             "primary_agent"
         } else {
             "mode"
@@ -159,10 +155,15 @@ impl MockState {
         ])
     }
 
-    fn session_open_payload(&self) -> Value {
-        if self.legacy_mode_only {
+    fn session_open_payload(
+        &self,
+        sid: &str,
+        custom_option_ids: bool,
+        legacy_mode_only: bool,
+    ) -> Value {
+        if legacy_mode_only {
             json!({
-                "sessionId": self.session_id,
+                "sessionId": sid,
                 "modes": {
                     "currentModeId": self.mode,
                     "availableModes": [
@@ -180,10 +181,59 @@ impl MockState {
             })
         } else {
             json!({
-                "sessionId": self.session_id,
-                "configOptions": self.config_options()
+                "sessionId": sid,
+                "configOptions": self.config_options(custom_option_ids)
             })
         }
+    }
+}
+
+struct PendingPermissionPrompt {
+    session_id: String,
+    prompt_id: Value,
+}
+
+struct MockState {
+    next_session_seq: u64,
+    next_perm_id: u64,
+    custom_option_ids: bool,
+    legacy_mode_only: bool,
+    sessions: HashMap<String, MockSession>,
+    pending_permissions: HashMap<u64, PendingPermissionPrompt>,
+    pending_cancels: HashMap<String, Value>,
+}
+
+impl MockState {
+    fn new() -> Self {
+        Self {
+            next_session_seq: 1,
+            next_perm_id: 901,
+            custom_option_ids: env::var("MOCK_OPENCODE_CUSTOM_OPTION_IDS").is_ok(),
+            legacy_mode_only: env::var("MOCK_OPENCODE_LEGACY_OPTIONS").is_ok(),
+            sessions: HashMap::new(),
+            pending_permissions: HashMap::new(),
+            pending_cancels: HashMap::new(),
+        }
+    }
+
+    fn create_session(&mut self, cwd: String) -> String {
+        let sid = format!("ses_opencode_mock_{}", self.next_session_seq);
+        self.next_session_seq += 1;
+        self.sessions.insert(sid.clone(), MockSession::new(cwd));
+        sid
+    }
+
+    fn ensure_session(&mut self, sid: &str, cwd: String) -> &mut MockSession {
+        self.sessions
+            .entry(sid.to_string())
+            .or_insert_with(|| MockSession::new(cwd))
+    }
+
+    fn session_or_default(&self, sid: &str) -> MockSession {
+        self.sessions
+            .get(sid)
+            .cloned()
+            .unwrap_or_else(|| MockSession::new(String::new()))
     }
 }
 
@@ -230,10 +280,22 @@ fn handle_session_resume(
     if env::var("MOCK_OPENCODE_RESUME_FAIL").is_ok() {
         return write_error(stdout, id, -32000, "session expired on server");
     }
-    if let Some(sid) = params.get("sessionId").and_then(Value::as_str) {
-        state.session_id = sid.to_string();
-    }
-    write_result(stdout, id, state.session_open_payload())
+    let cwd = params
+        .get("cwd")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let sid = params
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .unwrap_or("ses_opencode_mock_1")
+        .to_string();
+    let custom = state.custom_option_ids;
+    let legacy = state.legacy_mode_only;
+    let payload = state
+        .ensure_session(&sid, cwd)
+        .session_open_payload(&sid, custom, legacy);
+    write_result(stdout, id, payload)
 }
 
 fn handle_set_config_option(
@@ -243,19 +305,22 @@ fn handle_set_config_option(
     params: &Value,
 ) -> io::Result<()> {
     append_trace(&json!({ "method": "session/set_config_option", "params": params }));
+    let sid = params
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .unwrap_or("ses_opencode_mock_1");
     let config_id = params.get("configId").and_then(Value::as_str).unwrap_or("");
     let val = params.get("value").and_then(Value::as_str).unwrap_or("");
+    let custom = state.custom_option_ids;
+    let sess = state.ensure_session(sid, String::new());
     match config_id {
-        "model" | "opencode_model" => state.model = val.to_string(),
-        "effort" | "reasoning_variant" => state.effort = val.to_string(),
-        "mode" | "primary_agent" => state.mode = val.to_string(),
+        "model" | "opencode_model" => sess.model = val.to_string(),
+        "effort" | "reasoning_variant" => sess.effort = val.to_string(),
+        "mode" | "primary_agent" => sess.mode = val.to_string(),
         _ => {}
     }
-    write_result(
-        stdout,
-        id,
-        json!({ "configOptions": state.config_options() }),
-    )
+    let opts = sess.config_options(custom);
+    write_result(stdout, id, json!({ "configOptions": opts }))
 }
 
 fn prompt_text(params: &Value) -> String {
@@ -273,8 +338,12 @@ fn prompt_text(params: &Value) -> String {
         .join("\n")
 }
 
-fn emit_all_events(stdout: &mut io::StdoutLock<'_>, state: &MockState) -> io::Result<()> {
-    let sid = &state.session_id;
+fn emit_all_events(
+    stdout: &mut io::StdoutLock<'_>,
+    sid: &str,
+    session: &MockSession,
+    custom_option_ids: bool,
+) -> io::Result<()> {
     send_update(
         stdout,
         sid,
@@ -403,7 +472,7 @@ fn emit_all_events(stdout: &mut io::StdoutLock<'_>, state: &MockState) -> io::Re
         sid,
         json!({
             "sessionUpdate": "config_option_update",
-            "configOptions": state.config_options()
+            "configOptions": session.config_options(custom_option_ids)
         }),
     )?;
     send_update(
@@ -426,18 +495,81 @@ fn emit_all_events(stdout: &mut io::StdoutLock<'_>, state: &MockState) -> io::Re
     )
 }
 
+fn send_permission_prompt(
+    stdout: &mut io::StdoutLock<'_>,
+    state: &mut MockState,
+    sid: String,
+    prompt_id: Value,
+    title: &str,
+    kind: &str,
+) -> io::Result<()> {
+    let perm_req_id = state.next_perm_id;
+    state.next_perm_id += 1;
+    state.pending_permissions.insert(
+        perm_req_id,
+        PendingPermissionPrompt {
+            session_id: sid.clone(),
+            prompt_id,
+        },
+    );
+    write_json(
+        stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": perm_req_id,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": sid,
+                "toolCall": {
+                    "toolCallId": format!("tc-perm-{kind}"),
+                    "title": title,
+                    "kind": kind,
+                    "rawInput": { "target": title }
+                },
+                "options": [
+                    { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" },
+                    { "optionId": "reject_once", "name": "Reject once", "kind": "reject_once" }
+                ]
+            }
+        }),
+    )
+}
+
 fn handle_prompt(
     stdout: &mut io::StdoutLock<'_>,
-    lines: &mut io::Lines<io::StdinLock<'_>>,
-    state: &MockState,
+    state: &mut MockState,
     id: Value,
     params: &Value,
 ) -> io::Result<()> {
     append_trace(&json!({ "method": "session/prompt", "params": params }));
+    let sid = params
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .unwrap_or("ses_opencode_mock_1")
+        .to_string();
+    let session = state.session_or_default(&sid);
     let text = prompt_text(params);
 
+    if text.contains("TRIGGER_CRASH") {
+        eprintln!("mock-opencode: simulated fatal crash");
+        std::process::exit(9);
+    }
+
+    if text.contains("TRIGGER_SESSION_INFO") {
+        let info = format!("pid={}|cwd={}|sid={}", std::process::id(), session.cwd, sid);
+        send_update(
+            stdout,
+            &sid,
+            json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": info }
+            }),
+        )?;
+        return write_result(stdout, id, json!({ "stopReason": "end_turn" }));
+    }
+
     if text.contains("TRIGGER_ALL_EVENTS") {
-        emit_all_events(stdout, state)?;
+        emit_all_events(stdout, &sid, &session, state.custom_option_ids)?;
         return write_result(
             stdout,
             id,
@@ -454,20 +586,28 @@ fn handle_prompt(
     }
 
     if text.contains("TRIGGER_PERMISSION_READ") {
-        return handle_permission_prompt(stdout, lines, state, id, "Read .env", "read");
+        return send_permission_prompt(stdout, state, sid, id, "Read .env", "read");
     }
 
     if text.contains("TRIGGER_PERMISSION_EDIT") {
-        return handle_permission_prompt(stdout, lines, state, id, "Edit Cargo.toml", "edit");
+        return send_permission_prompt(stdout, state, sid, id, "Edit Cargo.toml", "edit");
     }
 
     if text.contains("TRIGGER_CANCEL") {
-        return handle_cancel_prompt(stdout, lines, state, id);
+        state.pending_cancels.insert(sid.clone(), id);
+        return send_update(
+            stdout,
+            &sid,
+            json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "waiting_for_cancel" }
+            }),
+        );
     }
 
     send_update(
         stdout,
-        &state.session_id,
+        &sid,
         json!({
             "sessionUpdate": "agent_message_chunk",
             "content": { "type": "text", "text": format!("echo:{text}") }
@@ -476,97 +616,147 @@ fn handle_prompt(
     write_result(stdout, id, json!({ "stopReason": "end_turn" }))
 }
 
-fn handle_permission_prompt(
+fn handle_permission_response(
     stdout: &mut io::StdoutLock<'_>,
-    lines: &mut io::Lines<io::StdinLock<'_>>,
-    state: &MockState,
-    prompt_id: Value,
-    title: &str,
-    kind: &str,
+    state: &mut MockState,
+    resp_id: u64,
+    msg: &Value,
 ) -> io::Result<()> {
-    write_json(
-        stdout,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": PERMISSION_REQUEST_ID,
-            "method": "session/request_permission",
-            "params": {
-                "sessionId": state.session_id,
-                "toolCall": {
-                    "toolCallId": format!("tc-perm-{kind}"),
-                    "title": title,
-                    "kind": kind,
-                    "rawInput": { "target": title }
-                },
-                "options": [
-                    { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" },
-                    { "optionId": "reject_once", "name": "Reject once", "kind": "reject_once" }
-                ]
-            }
-        }),
-    )?;
-
-    let mut summary = "perm:eof".to_string();
-    for line_res in lines.by_ref() {
-        let line = line_res?;
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if msg.get("id").and_then(Value::as_u64) == Some(PERMISSION_REQUEST_ID) {
-            let outcome = msg.get("result").and_then(|r| r.get("outcome"));
-            let outcome_kind = outcome
-                .and_then(|o| o.get("outcome"))
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
-            let opt_id = outcome
-                .and_then(|o| o.get("optionId"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            summary = if opt_id.is_empty() {
-                format!("perm:{outcome_kind}")
-            } else {
-                format!("perm:{outcome_kind}:{opt_id}")
-            };
-            break;
-        }
-    }
-
+    let Some(pending) = state.pending_permissions.remove(&resp_id) else {
+        return Ok(());
+    };
+    let outcome = msg.get("result").and_then(|r| r.get("outcome"));
+    let outcome_kind = outcome
+        .and_then(|o| o.get("outcome"))
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let opt_id = outcome
+        .and_then(|o| o.get("optionId"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let summary = if opt_id.is_empty() {
+        format!("perm:{outcome_kind}")
+    } else {
+        format!("perm:{outcome_kind}:{opt_id}")
+    };
     send_update(
         stdout,
-        &state.session_id,
+        &pending.session_id,
         json!({
             "sessionUpdate": "agent_message_chunk",
             "content": { "type": "text", "text": summary }
         }),
     )?;
-    write_result(stdout, prompt_id, json!({ "stopReason": "end_turn" }))
+    write_result(
+        stdout,
+        pending.prompt_id,
+        json!({ "stopReason": "end_turn" }),
+    )
 }
 
-fn handle_cancel_prompt(
+fn handle_cancel_notification(
     stdout: &mut io::StdoutLock<'_>,
-    lines: &mut io::Lines<io::StdinLock<'_>>,
-    state: &MockState,
-    prompt_id: Value,
+    state: &mut MockState,
+    params: &Value,
 ) -> io::Result<()> {
-    send_update(
-        stdout,
-        &state.session_id,
-        json!({
-            "sessionUpdate": "agent_message_chunk",
-            "content": { "type": "text", "text": "waiting_for_cancel" }
-        }),
-    )?;
-    for line_res in lines.by_ref() {
-        let line = line_res?;
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if msg.get("method").and_then(Value::as_str) == Some("session/cancel") {
-            append_trace(&json!({ "method": "session/cancel", "params": msg.get("params") }));
-            return write_result(stdout, prompt_id, json!({ "stopReason": "cancelled" }));
-        }
+    append_trace(&json!({ "method": "session/cancel", "params": params }));
+    let sid = params
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if let Some(prompt_id) = state.pending_cancels.remove(sid) {
+        return write_result(stdout, prompt_id, json!({ "stopReason": "cancelled" }));
     }
-    write_result(stdout, prompt_id, json!({ "stopReason": "cancelled" }))
+    Ok(())
+}
+
+fn dispatch_request(
+    stdout: &mut io::StdoutLock<'_>,
+    state: &mut MockState,
+    id: Value,
+    method: &str,
+    params: &Value,
+) -> io::Result<()> {
+    match method {
+        "initialize" => handle_initialize(stdout, id, params),
+        "session/new" => {
+            append_trace(&json!({ "method": "session/new", "params": params }));
+            let cwd = params
+                .get("cwd")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let sid = state.create_session(cwd);
+            let payload = state.session_or_default(&sid).session_open_payload(
+                &sid,
+                state.custom_option_ids,
+                state.legacy_mode_only,
+            );
+            let r = write_result(stdout, id, payload);
+            let _ = send_update(
+                stdout,
+                &sid,
+                json!({
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [{ "name": "init" }, { "name": "review" }]
+                }),
+            );
+            r
+        }
+        "session/resume" => handle_session_resume(stdout, state, id, params),
+        "session/load" => {
+            append_trace(&json!({ "method": "session/load", "params": params }));
+            let cwd = params
+                .get("cwd")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let sid = params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or("ses_opencode_mock_1")
+                .to_string();
+            let custom = state.custom_option_ids;
+            let legacy = state.legacy_mode_only;
+            let payload = state
+                .ensure_session(&sid, cwd)
+                .session_open_payload(&sid, custom, legacy);
+            write_result(stdout, id, payload)
+        }
+        "session/set_config_option" => handle_set_config_option(stdout, state, id, params),
+        "session/set_mode" => {
+            append_trace(&json!({ "method": "session/set_mode", "params": params }));
+            let sid = params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or("ses_opencode_mock_1");
+            if let Some(mode_id) = params.get("modeId").and_then(Value::as_str) {
+                state.ensure_session(sid, String::new()).mode = mode_id.to_string();
+            }
+            write_result(stdout, id, json!({}))
+        }
+        "session/set_model" => {
+            append_trace(&json!({ "method": "session/set_model", "params": params }));
+            let sid = params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or("ses_opencode_mock_1");
+            if let Some(model_id) = params.get("modelId").and_then(Value::as_str) {
+                state.ensure_session(sid, String::new()).model = model_id.to_string();
+            }
+            write_result(stdout, id, json!({}))
+        }
+        "session/prompt" => handle_prompt(stdout, state, id, params),
+        "session/close" => {
+            append_trace(&json!({ "method": "session/close", "params": params }));
+            if let Some(sid) = params.get("sessionId").and_then(Value::as_str) {
+                state.sessions.remove(sid);
+                state.pending_cancels.remove(sid);
+            }
+            write_result(stdout, id, json!({}))
+        }
+        other => write_error(stdout, id, -32601, &format!("unknown method {other}")),
+    }
 }
 
 fn run_acp(args: &[String]) -> ExitCode {
@@ -578,10 +768,9 @@ fn run_acp(args: &[String]) -> ExitCode {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
-    let mut lines = stdin.lock().lines();
     let mut state = MockState::new();
 
-    while let Some(line_res) = lines.next() {
+    for line_res in stdin.lock().lines() {
         let Ok(line) = line_res else {
             break;
         };
@@ -591,61 +780,26 @@ fn run_acp(args: &[String]) -> ExitCode {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        let Some(method) = msg.get("method").and_then(Value::as_str) else {
-            continue;
-        };
-        let params = msg.get("params").cloned().unwrap_or(Value::Null);
-        let Some(id) = msg.get("id").cloned() else {
-            continue;
-        };
+        let method = msg.get("method").and_then(Value::as_str);
+        let id = msg.get("id").cloned();
 
-        let result = match method {
-            "initialize" => handle_initialize(&mut out, id, &params),
-            "session/new" => {
-                append_trace(&json!({ "method": "session/new", "params": params }));
-                let r = write_result(&mut out, id, state.session_open_payload());
-                let _ = send_update(
-                    &mut out,
-                    &state.session_id,
-                    json!({
-                        "sessionUpdate": "available_commands_update",
-                        "availableCommands": [{ "name": "init" }, { "name": "review" }]
-                    }),
-                );
-                r
+        let result = match (method, id) {
+            (Some(method_name), Some(req_id)) => {
+                let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                dispatch_request(&mut out, &mut state, req_id, method_name, &params)
             }
-            "session/resume" => handle_session_resume(&mut out, &mut state, id, &params),
-            "session/load" => {
-                append_trace(&json!({ "method": "session/load", "params": params }));
-                if let Some(sid) = params.get("sessionId").and_then(Value::as_str) {
-                    state.session_id = sid.to_string();
+            (Some("session/cancel"), None) => {
+                let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                handle_cancel_notification(&mut out, &mut state, &params)
+            }
+            (None, Some(resp_id)) => {
+                if let Some(num) = resp_id.as_u64() {
+                    handle_permission_response(&mut out, &mut state, num, &msg)
+                } else {
+                    Ok(())
                 }
-                write_result(&mut out, id, state.session_open_payload())
             }
-            "session/set_config_option" => {
-                handle_set_config_option(&mut out, &mut state, id, &params)
-            }
-            "session/set_mode" => {
-                append_trace(&json!({ "method": "session/set_mode", "params": params }));
-                if let Some(mode_id) = params.get("modeId").and_then(Value::as_str) {
-                    state.mode = mode_id.to_string();
-                }
-                write_result(&mut out, id, json!({}))
-            }
-            "session/set_model" => {
-                append_trace(&json!({ "method": "session/set_model", "params": params }));
-                if let Some(model_id) = params.get("modelId").and_then(Value::as_str) {
-                    state.model = model_id.to_string();
-                }
-                write_result(&mut out, id, json!({}))
-            }
-            "session/prompt" => handle_prompt(&mut out, &mut lines, &state, id, &params),
-            "session/close" => {
-                append_trace(&json!({ "method": "session/close", "params": params }));
-                let _ = write_result(&mut out, id, json!({}));
-                break;
-            }
-            other => write_error(&mut out, id, -32601, &format!("unknown method {other}")),
+            _ => Ok(()),
         };
         if result.is_err() {
             break;

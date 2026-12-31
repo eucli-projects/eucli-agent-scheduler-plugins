@@ -1,4 +1,5 @@
 pub mod approval;
+pub mod codex_host;
 pub mod compat;
 pub mod config;
 pub mod elicitation;

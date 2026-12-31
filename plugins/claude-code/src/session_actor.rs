@@ -29,6 +29,12 @@ use crate::protocol::{
 
 pub type OutboxTx = mpsc::UnboundedSender<PluginEnvelope>;
 
+pub struct ActorExitNotice {
+    pub session_id: String,
+    pub generation: u64,
+    pub reason: String,
+}
+
 pub enum SessionCommand {
     Update {
         request_id: String,
@@ -98,16 +104,19 @@ struct ActiveSessionUpdate {
 
 pub struct SessionActorInit {
     pub session_id: String,
+    pub generation: u64,
     pub permission_policy: PermissionPolicy,
     pub init_data: InitializeResponseData,
     pub plugin_config: PluginConfig,
     pub effective: EffectiveSessionOptions,
     pub proc: ClaudeProcess,
     pub outbox: OutboxTx,
+    pub exit_tx: mpsc::UnboundedSender<ActorExitNotice>,
 }
 
 pub struct SessionActor {
     session_id: String,
+    generation: u64,
     permission_policy: PermissionPolicy,
     init_data: InitializeResponseData,
     plugin_config: PluginConfig,
@@ -115,6 +124,7 @@ pub struct SessionActor {
     compat_checked: bool,
     proc: ClaudeProcess,
     outbox: OutboxTx,
+    exit_tx: mpsc::UnboundedSender<ActorExitNotice>,
     active_turn: Option<ActiveTurn>,
     active_update: Option<ActiveSessionUpdate>,
     update_queue: VecDeque<ActiveSessionUpdate>,
@@ -126,6 +136,7 @@ impl SessionActor {
     pub fn new(init: SessionActorInit) -> Self {
         Self {
             session_id: init.session_id,
+            generation: init.generation,
             permission_policy: init.permission_policy,
             init_data: init.init_data,
             plugin_config: init.plugin_config,
@@ -133,6 +144,7 @@ impl SessionActor {
             compat_checked: false,
             proc: init.proc,
             outbox: init.outbox,
+            exit_tx: init.exit_tx,
             active_turn: None,
             active_update: None,
             update_queue: VecDeque::new(),
@@ -146,6 +158,7 @@ impl SessionActor {
             self.check_upstream_compat(Some(&version), false);
         }
         let mut close_reply = None;
+        let mut unexpected_exit_reason: Option<String> = None;
         loop {
             tokio::select! {
                 maybe_cmd = cmd_rx.recv() => {
@@ -159,7 +172,8 @@ impl SessionActor {
                     }
                 }
                 line_res = self.proc.stdout_lines.next_line() => {
-                    if !self.handle_claude_stdout_result(line_res).await {
+                    if let Some(reason) = self.handle_claude_stdout_result(line_res).await {
+                        unexpected_exit_reason = Some(reason);
                         break;
                     }
                 }
@@ -167,6 +181,13 @@ impl SessionActor {
         }
         self.fail_pending_updates("session closed before update completed");
         self.proc.shutdown().await;
+        if let Some(reason) = unexpected_exit_reason {
+            let _ = self.exit_tx.send(ActorExitNotice {
+                session_id: self.session_id,
+                generation: self.generation,
+                reason,
+            });
+        }
         if let Some(reply) = close_reply {
             let _ = reply.send(());
         }
@@ -297,21 +318,19 @@ impl SessionActor {
     async fn handle_claude_stdout_result(
         &mut self,
         line_res: Result<Option<String>, std::io::Error>,
-    ) -> bool {
+    ) -> Option<String> {
         match line_res {
             Ok(Some(line)) => {
                 if !line.trim().is_empty() {
                     self.handle_claude_line(&line).await;
                 }
-                true
+                None
             }
-            Ok(None) => {
-                self.fail_active_turn_on_eof().await;
-                false
-            }
+            Ok(None) => Some(self.fail_active_turn_on_eof().await),
             Err(err) => {
-                self.fail_active_turn_with_message(format!("failed reading claude stdout: {err}"));
-                false
+                let msg = format!("failed reading claude stdout: {err}");
+                self.fail_active_turn_with_message(msg.clone());
+                Some(msg)
             }
         }
     }
@@ -781,14 +800,15 @@ impl SessionActor {
             .map_err(|e| format!("failed writing to claude stdin: {e}"))
     }
 
-    async fn fail_active_turn_on_eof(&mut self) {
+    async fn fail_active_turn_on_eof(&mut self) -> String {
         let stderr = self.proc.recent_stderr().await;
         let detail = if stderr.trim().is_empty() {
             "claude process exited unexpectedly before completing turn".into()
         } else {
             format!("claude process exited unexpectedly: {}", stderr.trim())
         };
-        self.fail_active_turn_with_message(detail);
+        self.fail_active_turn_with_message(detail.clone());
+        detail
     }
 
     fn fail_active_turn_with_message(&mut self, message: String) {

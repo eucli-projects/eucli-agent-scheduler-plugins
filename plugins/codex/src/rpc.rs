@@ -10,10 +10,13 @@ use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use crate::process::terminate_owned_child_tree;
 
 const STDERR_RING_CAPACITY: usize = 32;
 // Resource-protection grace window when tearing down a child after closing stdin.
-const CHILD_SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
+const CHILD_SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
 
 type PendingMap = HashMap<RpcId, oneshot::Sender<Result<Value, RpcError>>>;
 
@@ -154,15 +157,60 @@ pub struct RpcTransport {
     stderr_ring: Arc<Mutex<VecDeque<String>>>,
 }
 
+pub struct RpcProcessHandle {
+    child: Option<Child>,
+    writer_task: JoinHandle<()>,
+    reader_task: JoinHandle<()>,
+}
+
+impl RpcProcessHandle {
+    pub fn pid(&self) -> Option<u32> {
+        self.child.as_ref().and_then(Child::id)
+    }
+
+    pub async fn shutdown(mut self) {
+        self.writer_task.abort();
+        if let Some(mut child) = self.child.take() {
+            let _ = tokio::time::timeout(CHILD_SHUTDOWN_GRACE, child.wait()).await;
+            terminate_owned_child_tree(&mut child).await;
+        }
+        self.reader_task.abort();
+    }
+}
+
 pub struct RpcClient {
     transport: RpcTransport,
-    child: Option<Child>,
+    process: RpcProcessHandle,
+}
+
+pub trait RpcInboundSink: Send + 'static {
+    fn on_inbound(&self, transport: &RpcTransport, msg: RpcInbound);
+    fn on_eof(&self, reason: String);
+}
+
+struct ChannelSink(mpsc::UnboundedSender<RpcInbound>);
+
+impl RpcInboundSink for ChannelSink {
+    fn on_inbound(&self, _transport: &RpcTransport, msg: RpcInbound) {
+        let _ = self.0.send(msg);
+    }
+
+    fn on_eof(&self, _reason: String) {}
 }
 
 impl RpcClient {
     pub fn from_child(
-        mut child: Child,
+        child: Child,
     ) -> Result<(Self, mpsc::UnboundedReceiver<RpcInbound>), RpcError> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let client = Self::from_child_with_sink(child, ChannelSink(tx))?;
+        Ok((client, rx))
+    }
+
+    pub fn from_child_with_sink<S: RpcInboundSink>(
+        mut child: Child,
+        sink: S,
+    ) -> Result<Self, RpcError> {
         let stdin = child.stdin.take().ok_or_else(|| RpcError::Closed {
             reason: "child stdin pipe unavailable".into(),
         })?;
@@ -174,14 +222,16 @@ impl RpcClient {
         if let Some(err_pipe) = stderr {
             spawn_stderr_drain(err_pipe, Arc::clone(&stderr_ring));
         }
-        let (transport, rx) = spawn_io_tasks(stdout, stdin, stderr_ring);
-        Ok((
-            Self {
-                transport,
+        let (transport, writer_task, reader_task) =
+            spawn_io_tasks_with_sink(stdout, stdin, stderr_ring, sink);
+        Ok(Self {
+            transport,
+            process: RpcProcessHandle {
                 child: Some(child),
+                writer_task,
+                reader_task,
             },
-            rx,
-        ))
+        })
     }
 
     pub fn from_io<R, W>(reader: R, writer: W) -> (Self, mpsc::UnboundedReceiver<RpcInbound>)
@@ -189,15 +239,29 @@ impl RpcClient {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
+        let (tx, rx) = mpsc::unbounded_channel();
         let stderr_ring = Arc::new(Mutex::new(VecDeque::new()));
-        let (transport, rx) = spawn_io_tasks(reader, writer, stderr_ring);
+        let (transport, writer_task, reader_task) =
+            spawn_io_tasks_with_sink(reader, writer, stderr_ring, ChannelSink(tx));
         (
             Self {
                 transport,
-                child: None,
+                process: RpcProcessHandle {
+                    child: None,
+                    writer_task,
+                    reader_task,
+                },
             },
             rx,
         )
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.process.pid()
+    }
+
+    pub fn into_parts(self) -> (RpcTransport, RpcProcessHandle) {
+        (self.transport, self.process)
     }
 
     pub fn transport(&self) -> RpcTransport {
@@ -229,18 +293,9 @@ impl RpcClient {
         self.transport.stderr_snapshot()
     }
 
-    pub async fn shutdown(mut self) {
-        // Close stdin first by dropping the transport handle after detaching the child.
-        let child = self.child.take();
+    pub async fn shutdown(self) {
         drop(self.transport);
-        if let Some(mut child) = child
-            && tokio::time::timeout(CHILD_SHUTDOWN_GRACE, child.wait())
-                .await
-                .is_err()
-        {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-        }
+        self.process.shutdown().await;
     }
 }
 
@@ -303,6 +358,10 @@ impl RpcTransport {
         }))
     }
 
+    pub fn is_closed(&self) -> bool {
+        self.write_tx.is_closed()
+    }
+
     pub fn stderr_snapshot(&self) -> String {
         let guard = self.stderr_ring.lock().expect("stderr lock");
         guard.iter().cloned().collect::<Vec<_>>().join(" | ")
@@ -327,20 +386,28 @@ impl RpcTransport {
     }
 }
 
-fn spawn_io_tasks<R, W>(
+fn spawn_io_tasks_with_sink<R, W, S>(
     reader: R,
     mut writer: W,
     stderr_ring: Arc<Mutex<VecDeque<String>>>,
-) -> (RpcTransport, mpsc::UnboundedReceiver<RpcInbound>)
+    sink: S,
+) -> (RpcTransport, JoinHandle<()>, JoinHandle<()>)
 where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
+    S: RpcInboundSink,
 {
     let (write_tx, mut write_rx) = mpsc::unbounded_channel::<String>();
-    let (inbound_tx, inbound_rx) = mpsc::unbounded_channel::<RpcInbound>();
     let pending: Arc<Mutex<PendingMap>> = Arc::new(Mutex::new(HashMap::new()));
 
-    tokio::spawn(async move {
+    let transport = RpcTransport {
+        next_id: Arc::new(AtomicI64::new(1)),
+        write_tx,
+        pending: Arc::clone(&pending),
+        stderr_ring: Arc::clone(&stderr_ring),
+    };
+
+    let writer_task = tokio::spawn(async move {
         while let Some(line) = write_rx.recv().await {
             if writer.write_all(line.as_bytes()).await.is_err() {
                 break;
@@ -352,27 +419,24 @@ where
         let _ = writer.shutdown().await;
     });
 
-    let pending_reader = Arc::clone(&pending);
-    let stderr_reader = Arc::clone(&stderr_ring);
-    tokio::spawn(async move {
-        run_stdout_reader(reader, pending_reader, inbound_tx, stderr_reader).await;
+    let transport_reader = transport.clone();
+    let reader_task = tokio::spawn(async move {
+        run_stdout_reader(reader, pending, transport_reader, sink, stderr_ring).await;
     });
 
-    let transport = RpcTransport {
-        next_id: Arc::new(AtomicI64::new(1)),
-        write_tx,
-        pending,
-        stderr_ring,
-    };
-    (transport, inbound_rx)
+    (transport, writer_task, reader_task)
 }
 
-async fn run_stdout_reader<R: AsyncRead + Unpin>(
+async fn run_stdout_reader<R, S>(
     reader: R,
     pending: Arc<Mutex<PendingMap>>,
-    inbound_tx: mpsc::UnboundedSender<RpcInbound>,
+    transport: RpcTransport,
+    sink: S,
     stderr_ring: Arc<Mutex<VecDeque<String>>>,
-) {
+) where
+    R: AsyncRead + Unpin,
+    S: RpcInboundSink,
+{
     let mut buf_reader = BufReader::new(reader);
     let mut line = String::new();
     let close_reason = loop {
@@ -383,7 +447,7 @@ async fn run_stdout_reader<R: AsyncRead + Unpin>(
                 if line.trim().is_empty() {
                     continue;
                 }
-                dispatch_inbound_line(&line, &pending, &inbound_tx);
+                dispatch_inbound_line(&line, &pending, &transport, &sink);
             }
             Err(err) => break format!("Codex app-server stdout read error: {err}"),
         }
@@ -405,12 +469,15 @@ async fn run_stdout_reader<R: AsyncRead + Unpin>(
             reason: full_reason.clone(),
         }));
     }
+    drop(guard);
+    sink.on_eof(full_reason);
 }
 
-fn dispatch_inbound_line(
+fn dispatch_inbound_line<S: RpcInboundSink>(
     line: &str,
     pending: &Arc<Mutex<PendingMap>>,
-    inbound_tx: &mpsc::UnboundedSender<RpcInbound>,
+    transport: &RpcTransport,
+    sink: &S,
 ) {
     match parse_rpc_frame(line) {
         Ok(RpcFrame::Response { id, result }) => {
@@ -427,10 +494,10 @@ fn dispatch_inbound_line(
             }
         }
         Ok(RpcFrame::Notification { method, params }) => {
-            let _ = inbound_tx.send(RpcInbound::Notification { method, params });
+            sink.on_inbound(transport, RpcInbound::Notification { method, params });
         }
         Ok(RpcFrame::ServerRequest { id, method, params }) => {
-            let _ = inbound_tx.send(RpcInbound::ServerRequest { id, method, params });
+            sink.on_inbound(transport, RpcInbound::ServerRequest { id, method, params });
         }
         Err(err) => {
             tracing::warn!(%err, "ignoring malformed stdout line from codex app-server");

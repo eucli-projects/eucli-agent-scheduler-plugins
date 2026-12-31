@@ -59,14 +59,19 @@ impl PluginHarness {
     }
 
     async fn recv(&mut self) -> PluginMessage {
-        let mut buf = String::new();
-        let n = tokio::time::timeout(IO_TIMEOUT, self.stdout.read_line(&mut buf))
-            .await
-            .expect("timed out waiting for plugin message")
-            .expect("read plugin stdout");
-        assert!(n > 0, "plugin stdout reached EOF unexpectedly");
-        let env: PluginEnvelope = decode_plugin_line(&buf).expect("decode plugin envelope");
-        env.message
+        loop {
+            let mut buf = String::new();
+            let n = tokio::time::timeout(IO_TIMEOUT, self.stdout.read_line(&mut buf))
+                .await
+                .expect("timed out waiting for plugin message")
+                .expect("read plugin stdout");
+            assert!(n > 0, "plugin stdout reached EOF unexpectedly");
+            let env: PluginEnvelope = decode_plugin_line(&buf).expect("decode plugin envelope");
+            if matches!(env.message, PluginMessage::ProcessesUpdated { .. }) {
+                continue;
+            }
+            return env.message;
+        }
     }
 
     async fn handshake(&mut self, plugin_config: BTreeMap<String, Value>) {

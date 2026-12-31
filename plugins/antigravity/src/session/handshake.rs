@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::acp::{ACP_HANDSHAKE_TIMEOUT, AcpRpc};
-use crate::compat::{self, UpstreamCheckOutcome};
-use crate::mapper::{self, AcpCapabilities, AcpConfigOption, OptionDispatchKind};
+use crate::acp::{ACP_HANDSHAKE_TIMEOUT, AcpChannels, AcpRpc};
+use crate::acp_host::AcpHost;
+use crate::mapper::{self, AcpConfigOption, OptionDispatchKind};
 use crate::protocol::{PluginEnvelope, PluginMessage, SessionOpenMode, WireEventBody};
 use crate::session::SessionLaunch;
 
@@ -49,64 +50,66 @@ pub(super) fn extract_runtime_settings(
     })
 }
 
+pub(super) fn validate_launch_preconditions(
+    launch: &SessionLaunch,
+) -> Result<SessionRuntimeSettings, String> {
+    if launch.mode == SessionOpenMode::Resume {
+        let valid_ext = launch
+            .external_session_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        if !valid_ext {
+            return Err(
+                "session_open mode 'resume' requires a non-empty externalSessionId".to_string(),
+            );
+        }
+    }
+    extract_runtime_settings(launch)
+}
+
 pub(super) struct HandshakeResult {
-    pub caps: AcpCapabilities,
     pub acp_session_id: String,
     pub options: Vec<AcpConfigOption>,
     pub applied_options: BTreeMap<String, Value>,
     pub compat_warning: Option<String>,
 }
 
-pub(super) async fn perform_handshake(
-    rpc: &AcpRpc,
+pub(super) async fn open_session_on_host(
+    host: &Arc<AcpHost>,
     launch: &SessionLaunch,
     settings: &SessionRuntimeSettings,
     outbound: &mpsc::UnboundedSender<PluginEnvelope>,
-) -> Result<HandshakeResult, String> {
-    let init_res = rpc
-        .request_bounded(
-            "initialize",
-            mapper::build_initialize_params(),
-            ACP_HANDSHAKE_TIMEOUT,
-        )
-        .await
-        .map_err(|err| err.to_string())?;
-    let caps = mapper::parse_initialize_capabilities(&init_res);
-    let compat_warning = inspect_upstream_compatibility(&init_res);
-
-    let (acp_session_id, open_res) = open_or_resume_session(rpc, launch).await?;
+) -> Result<(HandshakeResult, AcpChannels), String> {
+    let (acp_session_id, open_res) = open_or_resume_session(&host.rpc, launch).await?;
+    let channels = host.register_route(acp_session_id.clone());
     let mut acp_options = mapper::parse_acp_options(&open_res);
-    let applied_options = apply_initial_options(
-        rpc,
+    let applied_options = match apply_initial_options(
+        &host.rpc,
         &acp_session_id,
         launch,
         settings,
         &mut acp_options,
         outbound,
     )
-    .await?;
-
-    Ok(HandshakeResult {
-        caps,
-        acp_session_id,
-        options: acp_options,
-        applied_options,
-        compat_warning,
-    })
-}
-
-fn inspect_upstream_compatibility(init_res: &Value) -> Option<String> {
-    match compat::evaluate_initialize_version(init_res) {
-        UpstreamCheckOutcome::Compatible { .. } => None,
-        UpstreamCheckOutcome::Untested { warning, .. } => {
-            tracing::warn!("{warning}");
-            Some(warning)
+    .await
+    {
+        Ok(applied) => applied,
+        Err(err) => {
+            host.unregister_route(&acp_session_id);
+            return Err(err);
         }
-        UpstreamCheckOutcome::Unparseable { diagnostic, .. } => {
-            tracing::warn!("{diagnostic}");
-            None
-        }
-    }
+    };
+
+    Ok((
+        HandshakeResult {
+            acp_session_id,
+            options: acp_options,
+            applied_options,
+            compat_warning: host.compat_warning.clone(),
+        },
+        channels,
+    ))
 }
 
 async fn open_or_resume_session(
