@@ -3,7 +3,7 @@
   "id": "claude-code",
   "name": "Claude Code Native Stream-JSON Plugin",
   "description": "Official native Claude Code plugin using Claude CLI bidirectional stream-json and control protocol over stdio.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "schedulerCompatibility": ">=0.2.0, <1.0.0",
   "upstreamCompatibility": {
     "target": "claude-code-cli",

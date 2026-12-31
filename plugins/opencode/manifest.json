@@ -3,7 +3,7 @@
   "id": "opencode",
   "name": "OpenCode Native ACP Plugin",
   "description": "Official first-party OpenCode native ACP v1 subprocess bridge plugin for eucli-agent-scheduler.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "schedulerCompatibility": ">=0.2.0, <1.0.0",
   "upstreamCompatibility": {
     "target": "opencode-cli",

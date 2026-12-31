@@ -146,7 +146,7 @@ fn manifest_and_config_json_are_valid_and_consistent() {
     assert_eq!(manifest["protocolVersion"], 1);
     assert_eq!(manifest["id"], "antigravity");
     assert_eq!(manifest["name"], "Antigravity Native ACP Plugin");
-    assert_eq!(manifest["version"], "0.1.1");
+    assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(manifest["schedulerCompatibility"], ">=0.2.0, <1.0.0");
     assert_eq!(

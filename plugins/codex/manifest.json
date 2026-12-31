@@ -3,7 +3,7 @@
   "id": "codex",
   "name": "Codex Native App-Server Plugin",
   "description": "First-party native Codex app-server (JSON-RPC v2 stdio) plugin for eucli-agent-scheduler.",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "schedulerCompatibility": ">=0.2.0, <1.0.0",
   "upstreamCompatibility": {
     "target": "codex-cli",
