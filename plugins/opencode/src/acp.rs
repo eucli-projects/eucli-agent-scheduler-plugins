@@ -18,7 +18,7 @@ pub const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 pub const ACP_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const ACP_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
-const PROCESS_EXIT_WAIT: Duration = Duration::from_secs(2);
+const PROCESS_EXIT_WAIT: Duration = Duration::from_millis(500);
 const STDERR_TAIL_LINES: usize = 20;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -195,6 +195,10 @@ impl AcpRpc {
         }
     }
 
+    pub fn is_closed(&self) -> bool {
+        self.write_tx.is_closed()
+    }
+
     fn send_raw(&self, payload: &Value) -> Result<(), String> {
         let line = serde_json::to_string(payload)
             .map_err(|err| format!("failed to serialize ACP JSON-RPC frame: {err}"))?;
@@ -212,10 +216,14 @@ pub struct AcpProcess {
 }
 
 impl AcpProcess {
+    pub fn pid(&self) -> Option<u32> {
+        self.child.id()
+    }
+
     pub async fn shutdown(mut self) {
+        self.writer_task.abort();
         let _ = tokio::time::timeout(PROCESS_EXIT_WAIT, self.child.wait()).await;
         terminate_owned_child_tree(&mut self.child).await;
-        self.writer_task.abort();
         self.reader_task.abort();
         self.stderr_task.abort();
     }
@@ -226,12 +234,19 @@ pub struct AcpChannels {
     pub requests: mpsc::UnboundedReceiver<IncomingAgentRequest>,
 }
 
-pub fn spawn_acp_subprocess(
+pub trait AcpInboundSink: Send + 'static {
+    fn on_notification(&self, notif: IncomingAgentNotification);
+    fn on_request(&self, rpc: &AcpRpc, req: IncomingAgentRequest);
+    fn on_eof(&self, reason: String);
+}
+
+pub fn spawn_acp_subprocess_with_sink<S: AcpInboundSink>(
     resolved_program: &Path,
     args: &[String],
     cwd: &Path,
     env: &BTreeMap<String, String>,
-) -> Result<(AcpRpc, AcpProcess, AcpChannels), String> {
+    sink: S,
+) -> Result<(AcpRpc, AcpProcess), String> {
     let mut cmd = build_tokio_command(resolved_program, args, Some(cwd), env);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -261,39 +276,34 @@ pub fn spawn_acp_subprocess(
     let stderr = StderrTail::default();
     let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
     let (write_tx, write_rx) = mpsc::unbounded_channel::<String>();
-    let (notif_tx, notif_rx) = mpsc::unbounded_channel::<IncomingAgentNotification>();
-    let (req_tx, req_rx) = mpsc::unbounded_channel::<IncomingAgentRequest>();
+
+    let rpc = AcpRpc {
+        write_tx,
+        pending: Arc::clone(&pending),
+        next_id: Arc::new(AtomicU64::new(1)),
+        stderr: stderr.clone(),
+        display_prog: Arc::clone(&display_prog),
+    };
 
     let writer_task = tokio::spawn(run_writer(stdin, write_rx));
     let stderr_task = tokio::spawn(run_stderr_drain(stderr_pipe, stderr.clone()));
     let reader_task = tokio::spawn(run_reader(
         stdout,
-        pending.clone(),
-        notif_tx,
-        req_tx,
-        stderr.clone(),
-        display_prog.clone(),
-    ));
-
-    let rpc = AcpRpc {
-        write_tx,
         pending,
-        next_id: Arc::new(AtomicU64::new(1)),
+        rpc.clone(),
+        sink,
         stderr,
         display_prog,
-    };
+    ));
+
     let process = AcpProcess {
         child,
         writer_task,
         reader_task,
         stderr_task,
     };
-    let channels = AcpChannels {
-        notifications: notif_rx,
-        requests: req_rx,
-    };
 
-    Ok((rpc, process, channels))
+    Ok((rpc, process))
 }
 
 async fn run_writer(
@@ -328,11 +338,11 @@ async fn run_stderr_drain(stderr_pipe: tokio::process::ChildStderr, tail: Stderr
     }
 }
 
-async fn run_reader(
+async fn run_reader<S: AcpInboundSink>(
     stdout: tokio::process::ChildStdout,
     pending: PendingMap,
-    notif_tx: mpsc::UnboundedSender<IncomingAgentNotification>,
-    req_tx: mpsc::UnboundedSender<IncomingAgentRequest>,
+    rpc: AcpRpc,
+    sink: S,
     stderr: StderrTail,
     display_prog: Arc<String>,
 ) {
@@ -348,7 +358,7 @@ async fn run_reader(
                     continue;
                 }
                 match serde_json::from_str::<Value>(trimmed) {
-                    Ok(frame) => dispatch_frame(frame, &pending, &notif_tx, &req_tx),
+                    Ok(frame) => dispatch_frame(frame, &pending, &rpc, &sink),
                     Err(err) => {
                         tracing::warn!("ignoring non-JSON line from OpenCode ACP stdout: {err}");
                     }
@@ -369,27 +379,26 @@ async fn run_reader(
             let _ = waiter.send(Err(AcpCallError::Transport(detail.clone())));
         }
     }
+    sink.on_eof(detail);
 }
 
-fn dispatch_frame(
-    frame: Value,
-    pending: &PendingMap,
-    notif_tx: &mpsc::UnboundedSender<IncomingAgentNotification>,
-    req_tx: &mpsc::UnboundedSender<IncomingAgentRequest>,
-) {
+fn dispatch_frame<S: AcpInboundSink>(frame: Value, pending: &PendingMap, rpc: &AcpRpc, sink: &S) {
     let method = frame.get("method").and_then(Value::as_str);
     let id = frame.get("id");
 
     match (method, id) {
         (Some(method_name), Some(req_id)) => {
-            let _ = req_tx.send(IncomingAgentRequest {
-                id: req_id.clone(),
-                method: method_name.to_string(),
-                params: frame.get("params").cloned().unwrap_or(Value::Null),
-            });
+            sink.on_request(
+                rpc,
+                IncomingAgentRequest {
+                    id: req_id.clone(),
+                    method: method_name.to_string(),
+                    params: frame.get("params").cloned().unwrap_or(Value::Null),
+                },
+            );
         }
         (Some(method_name), None) => {
-            let _ = notif_tx.send(IncomingAgentNotification {
+            sink.on_notification(IncomingAgentNotification {
                 method: method_name.to_string(),
                 params: frame.get("params").cloned().unwrap_or(Value::Null),
             });

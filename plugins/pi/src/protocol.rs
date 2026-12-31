@@ -277,6 +277,28 @@ pub enum WireEventBody {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireManagedProcessKind {
+    Shared,
+    Session,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireManagedProcess {
+    pub process_id: String,
+    pub kind: WireManagedProcessKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub session_ids: Vec<String>,
+    pub started_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostEnvelope {
@@ -384,6 +406,12 @@ pub enum HostMessage {
         status: String,
         #[serde(default)]
         answers: BTreeMap<String, Value>,
+    },
+    ProcessStop {
+        request_id: String,
+        process_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
 }
 
@@ -509,6 +537,17 @@ pub enum PluginMessage {
         #[serde(default)]
         fields: Vec<WireElicitationField>,
     },
+    ProcessesUpdated {
+        #[serde(default)]
+        processes: Vec<WireManagedProcess>,
+    },
+    ProcessStopped {
+        request_id: String,
+        process_id: String,
+        stopped: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     Error {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
@@ -624,6 +663,50 @@ mod tests {
         assert_eq!(
             decode_plugin_line(&raw_plugin).expect("decode plugin"),
             plugin
+        );
+
+        let proc_stop = HostEnvelope::new(HostMessage::ProcessStop {
+            request_id: "ps-1".into(),
+            process_id: "session:s1".into(),
+            reason: Some("stop".into()),
+        });
+        let raw_pstop = encode_host_line(&proc_stop).expect("encode process_stop");
+        assert!(raw_pstop.contains(r#""type":"process_stop""#));
+        assert_eq!(
+            decode_host_line(&raw_pstop).expect("decode process_stop"),
+            proc_stop
+        );
+
+        let procs_updated = PluginEnvelope::new(PluginMessage::ProcessesUpdated {
+            processes: vec![WireManagedProcess {
+                process_id: "session:s1".into(),
+                kind: WireManagedProcessKind::Session,
+                pid: Some(6001),
+                command: "pi".into(),
+                cwd: Some("/repo".into()),
+                session_ids: vec!["s1".into()],
+                started_at: "2026-04-17T12:00:00.000Z".into(),
+            }],
+        });
+        let raw_procs = encode_plugin_line(&procs_updated).expect("encode processes_updated");
+        assert!(raw_procs.contains(r#""type":"processes_updated""#));
+        assert!(raw_procs.contains(r#""kind":"session""#));
+        assert_eq!(
+            decode_plugin_line(&raw_procs).expect("decode processes_updated"),
+            procs_updated
+        );
+
+        let proc_stopped = PluginEnvelope::new(PluginMessage::ProcessStopped {
+            request_id: "ps-1".into(),
+            process_id: "session:s1".into(),
+            stopped: true,
+            error: None,
+        });
+        let raw_pstopped = encode_plugin_line(&proc_stopped).expect("encode process_stopped");
+        assert!(raw_pstopped.contains(r#""type":"process_stopped""#));
+        assert_eq!(
+            decode_plugin_line(&raw_pstopped).expect("decode process_stopped"),
+            proc_stopped
         );
 
         let unicode_sep = PluginEnvelope::new(PluginMessage::Event {

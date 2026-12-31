@@ -1,16 +1,18 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::acp::{
-    ACP_CLOSE_TIMEOUT, AcpCallError, AcpChannels, AcpRpc, IncomingAgentNotification,
-    IncomingAgentRequest, JSONRPC_METHOD_NOT_FOUND,
+    ACP_CLOSE_TIMEOUT, AcpCallError, AcpChannels, IncomingAgentNotification, IncomingAgentRequest,
+    JSONRPC_METHOD_NOT_FOUND,
 };
+use crate::acp_host::AcpHost;
 use crate::config::{OpenCodeConfig, PermissionPolicy};
-use crate::mapper::{self, AcpCapabilities, AcpConfigOption, OUTPUT_LIMIT};
+use crate::mapper::{self, AcpConfigOption, OUTPUT_LIMIT};
 use crate::protocol::{
     PluginEnvelope, PluginMessage, WireContentBlock, WireEventBody, WireOptionDescriptor,
     WirePermissionOption,
@@ -38,11 +40,10 @@ struct PendingPermission {
 pub(super) struct SessionDriver {
     session_id: String,
     acp_session_id: String,
-    caps: AcpCapabilities,
     policy: PermissionPolicy,
     plugin_config: OpenCodeConfig,
     options: Vec<AcpConfigOption>,
-    rpc: AcpRpc,
+    host: Arc<AcpHost>,
     outbound: mpsc::UnboundedSender<PluginEnvelope>,
     cmd_rx: mpsc::UnboundedReceiver<SessionCommand>,
     notif_rx: mpsc::UnboundedReceiver<IncomingAgentNotification>,
@@ -56,11 +57,10 @@ pub(super) struct SessionDriver {
 pub(super) struct SessionDriverInit {
     pub session_id: String,
     pub acp_session_id: String,
-    pub caps: AcpCapabilities,
     pub policy: PermissionPolicy,
     pub plugin_config: OpenCodeConfig,
     pub options: Vec<AcpConfigOption>,
-    pub rpc: AcpRpc,
+    pub host: Arc<AcpHost>,
     pub outbound: mpsc::UnboundedSender<PluginEnvelope>,
     pub cmd_rx: mpsc::UnboundedReceiver<SessionCommand>,
     pub channels: AcpChannels,
@@ -71,11 +71,10 @@ impl SessionDriver {
         Self {
             session_id: init.session_id,
             acp_session_id: init.acp_session_id,
-            caps: init.caps,
             policy: init.policy,
             plugin_config: init.plugin_config,
             options: init.options,
-            rpc: init.rpc,
+            host: init.host,
             outbound: init.outbound,
             cmd_rx: init.cmd_rx,
             notif_rx: init.channels.notifications,
@@ -98,16 +97,20 @@ impl SessionDriver {
         loop {
             if self.active_turn.is_none() && notif_closed {
                 self.cancel_all_pending_permissions();
-                self.emit_event(
-                    None,
-                    WireEventBody::Error {
-                        code: Some("acp_process_exited".into()),
-                        message: self
-                            .rpc
-                            .format_error("OpenCode ACP subprocess exited unexpectedly"),
-                    },
-                    None,
-                );
+                self.host.unregister_route(&self.acp_session_id);
+                if !self.host.was_intentionally_stopped() {
+                    self.emit_event(
+                        None,
+                        WireEventBody::Error {
+                            code: Some("acp_process_exited".into()),
+                            message: self
+                                .host
+                                .rpc
+                                .format_error("OpenCode ACP subprocess exited unexpectedly"),
+                        },
+                        None,
+                    );
+                }
                 return;
             }
 
@@ -127,8 +130,9 @@ impl SessionDriver {
                 }
                 maybe_cmd = self.cmd_rx.recv() => {
                     match maybe_cmd {
-                        None => {
+                        None | Some(SessionCommand::ForceDetach) => {
                             self.cancel_all_pending_permissions();
+                            self.host.unregister_route(&self.acp_session_id);
                             return;
                         }
                         Some(SessionCommand::Close { done }) => {
@@ -177,7 +181,7 @@ impl SessionDriver {
             } => self.start_prompt(request_id, turn, blocks),
             SessionCommand::Cancel => {
                 if self.active_turn.is_some() {
-                    let _ = self.rpc.notify(
+                    let _ = self.host.rpc.notify(
                         "session/cancel",
                         json!({ "sessionId": self.acp_session_id }),
                     );
@@ -189,7 +193,9 @@ impl SessionDriver {
                 allow,
                 option_id,
             } => self.answer_permission(request_id, allow, option_id),
-            SessionCommand::Update { .. } | SessionCommand::Close { .. } => {}
+            SessionCommand::Update { .. }
+            | SessionCommand::Close { .. }
+            | SessionCommand::ForceDetach => {}
         }
     }
 
@@ -226,7 +232,7 @@ impl SessionDriver {
         let mut applied_options = BTreeMap::new();
         for (key, raw_val) in &options {
             if let Err(err) = apply_acp_option_value(
-                &self.rpc,
+                &self.host.rpc,
                 &self.acp_session_id,
                 key,
                 raw_val,
@@ -291,23 +297,26 @@ impl SessionDriver {
             return;
         }
 
-        let params =
-            match mapper::build_prompt_params(&self.acp_session_id, &blocks, &self.caps.prompt) {
-                Ok(p) => p,
-                Err(err) => {
-                    self.send(PluginMessage::TurnCompleted {
-                        request_id: Some(request_id),
-                        session_id: self.session_id.clone(),
-                        turn,
-                        stop_reason: "refusal".into(),
-                        usage: None,
-                        error: Some(err),
-                    });
-                    return;
-                }
-            };
+        let params = match mapper::build_prompt_params(
+            &self.acp_session_id,
+            &blocks,
+            &self.host.caps.prompt,
+        ) {
+            Ok(p) => p,
+            Err(err) => {
+                self.send(PluginMessage::TurnCompleted {
+                    request_id: Some(request_id),
+                    session_id: self.session_id.clone(),
+                    turn,
+                    stop_reason: "refusal".into(),
+                    usage: None,
+                    error: Some(err),
+                });
+                return;
+            }
+        };
 
-        let rpc = self.rpc.clone();
+        let rpc = self.host.rpc.clone();
         let future: PromptFuture =
             Box::pin(async move { rpc.request("session/prompt", params).await });
         self.active_turn = Some(ActiveTurn {
@@ -396,7 +405,7 @@ impl SessionDriver {
 
     fn on_agent_request(&mut self, req: IncomingAgentRequest) {
         if req.method != "session/request_permission" {
-            let _ = self.rpc.respond_error(
+            let _ = self.host.rpc.respond_error(
                 req.id,
                 JSONRPC_METHOD_NOT_FOUND,
                 &format!("unsupported client method '{}'", req.method),
@@ -449,7 +458,7 @@ impl SessionDriver {
     ) {
         let chosen = mapper::pick_permission_option(&parsed.options, allow);
         let outcome = mapper::build_permission_outcome(chosen.as_deref());
-        let _ = self.rpc.respond_result(rpc_id, outcome);
+        let _ = self.host.rpc.respond_result(rpc_id, outcome);
         self.emit_event(
             turn,
             WireEventBody::Notice {
@@ -496,7 +505,7 @@ impl SessionDriver {
         };
 
         let outcome = mapper::build_permission_outcome(chosen.as_deref());
-        if let Err(err) = self.rpc.respond_result(open.rpc_id, outcome) {
+        if let Err(err) = self.host.rpc.respond_result(open.rpc_id, outcome) {
             self.send(PluginMessage::Error {
                 request_id: Some(request_id),
                 session_id: Some(self.session_id.clone()),
@@ -529,7 +538,7 @@ impl SessionDriver {
                 });
             }
             Err(err) => {
-                let detail = self.rpc.format_error(&err.to_string());
+                let detail = self.host.rpc.format_error(&err.to_string());
                 self.send(PluginMessage::TurnCompleted {
                     request_id: Some(finished.request_id),
                     session_id: self.session_id.clone(),
@@ -543,10 +552,17 @@ impl SessionDriver {
     }
 
     async fn handle_close(&mut self, done: oneshot::Sender<()>) {
+        if self.active_turn.is_some() {
+            let _ = self.host.rpc.notify(
+                "session/cancel",
+                json!({ "sessionId": self.acp_session_id }),
+            );
+        }
         self.cancel_all_pending_permissions();
         self.close_waiter = Some(done);
-        if self.caps.session.close {
+        if self.host.caps.session.close && self.host.is_alive() {
             let _ = self
+                .host
                 .rpc
                 .request_bounded(
                     "session/close",
@@ -555,12 +571,13 @@ impl SessionDriver {
                 )
                 .await;
         }
+        self.host.unregister_route(&self.acp_session_id);
     }
 
     fn cancel_all_pending_permissions(&mut self) {
         let cancelled = mapper::build_permission_outcome(None);
         for (_, open) in std::mem::take(&mut self.pending_perms) {
-            let _ = self.rpc.respond_result(open.rpc_id, cancelled.clone());
+            let _ = self.host.rpc.respond_result(open.rpc_id, cancelled.clone());
         }
     }
 
@@ -574,7 +591,7 @@ impl SessionDriver {
         let cancelled = mapper::build_permission_outcome(None);
         for id in ids {
             if let Some(open) = self.pending_perms.remove(&id) {
-                let _ = self.rpc.respond_result(open.rpc_id, cancelled.clone());
+                let _ = self.host.rpc.respond_result(open.rpc_id, cancelled.clone());
             }
         }
     }

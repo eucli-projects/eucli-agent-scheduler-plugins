@@ -27,6 +27,12 @@ use crate::protocol::{
 
 pub type OutboxTx = mpsc::UnboundedSender<PluginEnvelope>;
 
+pub struct ActorExitNotice {
+    pub session_id: String,
+    pub generation: u64,
+    pub reason: String,
+}
+
 pub enum SessionCommand {
     Update {
         request_id: String,
@@ -67,12 +73,14 @@ pub struct PiSessionInitData {
 
 pub struct SessionActorInit {
     pub session_id: String,
+    pub generation: u64,
     pub permission_policy: PermissionPolicy,
     pub plugin_config: PluginConfig,
     pub effective: EffectiveSessionOptions,
     pub init_data: PiSessionInitData,
     pub proc: PiProcess,
     pub outbox: OutboxTx,
+    pub exit_tx: mpsc::UnboundedSender<ActorExitNotice>,
 }
 
 struct ActiveTurn {
@@ -120,6 +128,7 @@ struct PlannedSessionUpdate {
 
 pub struct SessionActor {
     session_id: String,
+    generation: u64,
     permission_policy: PermissionPolicy,
     plugin_config: PluginConfig,
     effective: EffectiveSessionOptions,
@@ -128,6 +137,7 @@ pub struct SessionActor {
     thinking_levels: Vec<String>,
     proc: PiProcess,
     outbox: OutboxTx,
+    exit_tx: mpsc::UnboundedSender<ActorExitNotice>,
     active_turn: Option<ActiveTurn>,
     pending_steers: HashMap<String, PendingSteer>,
     active_update: Option<ActiveSessionUpdate>,
@@ -140,6 +150,7 @@ impl SessionActor {
     pub fn new(init: SessionActorInit) -> Self {
         Self {
             session_id: init.session_id,
+            generation: init.generation,
             permission_policy: init.permission_policy,
             plugin_config: init.plugin_config,
             effective: init.effective,
@@ -148,6 +159,7 @@ impl SessionActor {
             thinking_levels: init.init_data.thinking_levels,
             proc: init.proc,
             outbox: init.outbox,
+            exit_tx: init.exit_tx,
             active_turn: None,
             pending_steers: HashMap::new(),
             active_update: None,
@@ -159,6 +171,7 @@ impl SessionActor {
 
     pub async fn run(mut self, mut cmd_rx: mpsc::UnboundedReceiver<SessionCommand>) {
         let mut close_reply = None;
+        let mut unexpected_exit_reason: Option<String> = None;
         loop {
             tokio::select! {
                 maybe_cmd = cmd_rx.recv() => {
@@ -172,7 +185,8 @@ impl SessionActor {
                     }
                 }
                 frame_res = self.proc.stdout_frames.next_frame() => {
-                    if !self.handle_pi_stdout_result(frame_res).await {
+                    if let Some(reason) = self.handle_pi_stdout_result(frame_res).await {
+                        unexpected_exit_reason = Some(reason);
                         break;
                     }
                 }
@@ -181,6 +195,13 @@ impl SessionActor {
         self.fail_pending_updates("session closed before update completed");
         self.reject_pending_steers("session closed before steer completed");
         self.proc.shutdown().await;
+        if let Some(reason) = unexpected_exit_reason {
+            let _ = self.exit_tx.send(ActorExitNotice {
+                session_id: self.session_id,
+                generation: self.generation,
+                reason,
+            });
+        }
         if let Some(reply) = close_reply {
             let _ = reply.send(());
         }
@@ -315,21 +336,19 @@ impl SessionActor {
     async fn handle_pi_stdout_result(
         &mut self,
         frame_res: Result<Option<String>, std::io::Error>,
-    ) -> bool {
+    ) -> Option<String> {
         match frame_res {
             Ok(Some(line)) => {
                 if !line.trim().is_empty() {
                     self.handle_pi_line(&line).await;
                 }
-                true
+                None
             }
-            Ok(None) => {
-                self.fail_on_child_eof().await;
-                false
-            }
+            Ok(None) => Some(self.fail_on_child_eof().await),
             Err(err) => {
-                self.fail_all_with_message(format!("failed reading pi stdout: {err}"));
-                false
+                let msg = format!("failed reading pi stdout: {err}");
+                self.fail_all_with_message(msg.clone());
+                Some(msg)
             }
         }
     }
@@ -810,14 +829,15 @@ impl SessionActor {
         });
     }
 
-    async fn fail_on_child_eof(&mut self) {
+    async fn fail_on_child_eof(&mut self) -> String {
         let stderr = self.proc.drain_and_read_stderr().await;
         let detail = if stderr.trim().is_empty() {
             "pi process exited unexpectedly".into()
         } else {
             format!("pi process exited unexpectedly: {}", stderr.trim())
         };
-        self.fail_all_with_message(detail);
+        self.fail_all_with_message(detail.clone());
+        detail
     }
 
     fn fail_all_with_message(&mut self, message: String) {

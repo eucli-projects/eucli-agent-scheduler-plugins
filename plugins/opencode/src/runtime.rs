@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -6,11 +7,12 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufRea
 use tokio::sync::{mpsc, oneshot};
 
 use crate::PLUGIN_ID;
+use crate::acp_host::{AcpHost, AcpHostEvent, AcpHostPool};
 use crate::config::{OpenCodeConfig, PermissionPolicy, resolve_absolute_cwd};
 use crate::models::{build_baseline_options, probe_models_and_options};
 use crate::protocol::{
     HostMessage, PluginCapabilities, PluginEnvelope, PluginMessage, SessionOpenMode, WireEventBody,
-    decode_host_line, encode_plugin_line,
+    WireManagedProcess, WireManagedProcessKind, decode_host_line, encode_plugin_line,
 };
 use crate::session::{self, SessionCommand, SessionHandle, SessionLaunch, SessionOpenOutcome};
 
@@ -18,11 +20,31 @@ use crate::session::{self, SessionCommand, SessionHandle, SessionLaunch, Session
 const SESSION_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 enum LoopEvent {
+    HostEvent(AcpHostEvent),
     SessionOpenDone {
         request_id: String,
         session_id: String,
         result: Result<(SessionOpenOutcome, SessionHandle), String>,
     },
+    SessionCloseFinished {
+        request_id: String,
+        session_id: String,
+    },
+    ProcessStopFinished {
+        request_id: String,
+        process_id: String,
+        closed_session_ids: Vec<String>,
+    },
+    ProcessExitCleanupFinished {
+        process_id: String,
+        reason: String,
+        closed_session_ids: Vec<String>,
+    },
+}
+
+struct ManagedProcessEntry {
+    host: Arc<AcpHost>,
+    session_ids: BTreeSet<String>,
 }
 
 pub async fn run_stdio_loop() -> Result<(), String> {
@@ -57,16 +79,20 @@ where
         }
     });
 
-    let mut dispatcher = HostDispatcher::new(out_tx.clone());
     let (loop_tx, mut loop_rx) = mpsc::unbounded_channel::<LoopEvent>();
+    let (host_ev_tx, mut host_ev_rx) = mpsc::unbounded_channel::<AcpHostEvent>();
+    let mut dispatcher = HostDispatcher::new(out_tx.clone(), host_ev_tx);
     let mut line_buf = String::new();
     let mut stop_request_id: Option<String> = None;
 
     loop {
         tokio::select! {
             biased;
+            Some(ev) = host_ev_rx.recv() => {
+                dispatcher.handle_loop_event(LoopEvent::HostEvent(ev), &loop_tx);
+            }
             Some(ev) = loop_rx.recv() => {
-                dispatcher.handle_loop_event(ev);
+                dispatcher.handle_loop_event(ev, &loop_tx);
             }
             read_res = reader.read_line(&mut line_buf) => {
                 match read_res {
@@ -113,18 +139,27 @@ struct SessionOpenParams {
 
 struct HostDispatcher {
     outbound: mpsc::UnboundedSender<PluginEnvelope>,
+    host_event_tx: mpsc::UnboundedSender<AcpHostEvent>,
     base_config: OpenCodeConfig,
+    pool: AcpHostPool,
     sessions: HashMap<String, SessionHandle>,
     opening_sessions: HashSet<String>,
+    managed_processes: BTreeMap<String, ManagedProcessEntry>,
 }
 
 impl HostDispatcher {
-    fn new(outbound: mpsc::UnboundedSender<PluginEnvelope>) -> Self {
+    fn new(
+        outbound: mpsc::UnboundedSender<PluginEnvelope>,
+        host_event_tx: mpsc::UnboundedSender<AcpHostEvent>,
+    ) -> Self {
         Self {
             outbound,
+            host_event_tx,
             base_config: OpenCodeConfig::default(),
+            pool: AcpHostPool::new(),
             sessions: HashMap::new(),
             opening_sessions: HashSet::new(),
+            managed_processes: BTreeMap::new(),
         }
     }
 
@@ -132,48 +167,216 @@ impl HostDispatcher {
         let _ = self.outbound.send(PluginEnvelope::new(message));
     }
 
-    fn handle_loop_event(&mut self, event: LoopEvent) {
+    fn emit_processes_updated(&self) {
+        let processes: Vec<WireManagedProcess> = self
+            .managed_processes
+            .values()
+            .map(|entry| {
+                let session_ids = entry.session_ids.iter().cloned().collect();
+                entry.host.to_wire(session_ids)
+            })
+            .collect();
+        self.send(PluginMessage::ProcessesUpdated { processes });
+    }
+
+    fn handle_loop_event(&mut self, event: LoopEvent, loop_tx: &mpsc::UnboundedSender<LoopEvent>) {
         match event {
+            LoopEvent::HostEvent(host_ev) => self.on_host_event(host_ev, loop_tx),
             LoopEvent::SessionOpenDone {
                 request_id,
                 session_id,
                 result,
+            } => self.on_session_open_done(request_id, session_id, result),
+            LoopEvent::SessionCloseFinished {
+                request_id,
+                session_id,
             } => {
-                self.opening_sessions.remove(&session_id);
-                match result {
-                    Ok((outcome, handle)) => {
-                        self.sessions.insert(session_id.clone(), handle);
-                        self.send(PluginMessage::SessionOpened {
-                            request_id,
-                            session_id: session_id.clone(),
-                            external_session_id: Some(outcome.external_session_id),
-                            applied_options: outcome.applied_options,
-                            options: outcome.options,
-                            error: None,
-                        });
-                        if let Some(warning) = outcome.compat_warning {
-                            self.send(PluginMessage::Event {
-                                session_id,
-                                turn: None,
-                                body: WireEventBody::Notice {
-                                    level: "warn".into(),
-                                    message: warning,
-                                },
-                                raw: None,
-                            });
-                        }
-                    }
-                    Err(error) => {
-                        self.send(PluginMessage::SessionOpened {
-                            request_id,
-                            session_id,
-                            external_session_id: None,
-                            applied_options: BTreeMap::new(),
-                            options: Vec::new(),
-                            error: Some(error),
-                        });
-                    }
+                self.emit_processes_updated();
+                self.send(PluginMessage::SessionClosed {
+                    request_id,
+                    session_id,
+                    error: None,
+                });
+            }
+            LoopEvent::ProcessStopFinished {
+                request_id,
+                process_id,
+                closed_session_ids,
+            } => {
+                for sid in closed_session_ids {
+                    self.send(PluginMessage::SessionClosed {
+                        request_id: format!("process-stop:{process_id}"),
+                        session_id: sid,
+                        error: None,
+                    });
                 }
+                self.emit_processes_updated();
+                self.send(PluginMessage::ProcessStopped {
+                    request_id,
+                    process_id,
+                    stopped: true,
+                    error: None,
+                });
+            }
+            LoopEvent::ProcessExitCleanupFinished {
+                process_id,
+                reason,
+                closed_session_ids,
+            } => {
+                for sid in closed_session_ids {
+                    self.send(PluginMessage::SessionClosed {
+                        request_id: format!("process-exit:{process_id}"),
+                        session_id: sid,
+                        error: Some(reason.clone()),
+                    });
+                }
+                self.emit_processes_updated();
+            }
+        }
+    }
+
+    fn on_host_event(&mut self, host_ev: AcpHostEvent, loop_tx: &mpsc::UnboundedSender<LoopEvent>) {
+        match host_ev {
+            AcpHostEvent::ProcessRegistered { host } => {
+                if !host.is_alive() {
+                    return;
+                }
+                let replace = self
+                    .managed_processes
+                    .get(&host.process_id)
+                    .is_none_or(|cur| cur.host.host_id < host.host_id);
+                if replace {
+                    self.managed_processes.insert(
+                        host.process_id.clone(),
+                        ManagedProcessEntry {
+                            host,
+                            session_ids: BTreeSet::new(),
+                        },
+                    );
+                    self.emit_processes_updated();
+                }
+            }
+            AcpHostEvent::ProcessExited {
+                host_id,
+                process_id,
+                reason,
+            } => self.on_process_exited(host_id, process_id, reason, loop_tx.clone()),
+        }
+    }
+
+    fn on_process_exited(
+        &mut self,
+        host_id: u64,
+        process_id: String,
+        reason: String,
+        loop_tx: mpsc::UnboundedSender<LoopEvent>,
+    ) {
+        let matches = self
+            .managed_processes
+            .get(&process_id)
+            .is_some_and(|e| e.host.host_id == host_id);
+        if !matches {
+            return;
+        }
+        let Some(entry) = self.managed_processes.remove(&process_id) else {
+            return;
+        };
+
+        let closed_session_ids: Vec<String> = entry.session_ids.into_iter().collect();
+        let mut handles = Vec::with_capacity(closed_session_ids.len());
+        for sid in &closed_session_ids {
+            if let Some(handle) = self.sessions.remove(sid) {
+                handles.push(handle);
+            }
+        }
+
+        let pool = self.pool.clone();
+        let dead_host = entry.host;
+        tokio::spawn(async move {
+            if dead_host.kind == WireManagedProcessKind::Shared {
+                let _ = pool.clear_shared_if_matches(host_id).await;
+            }
+            for handle in handles {
+                await_exit_or_detach_handle(handle).await;
+            }
+            dead_host.terminate().await;
+            let _ = loop_tx.send(LoopEvent::ProcessExitCleanupFinished {
+                process_id,
+                reason,
+                closed_session_ids,
+            });
+        });
+    }
+
+    fn on_session_open_done(
+        &mut self,
+        request_id: String,
+        session_id: String,
+        result: Result<(SessionOpenOutcome, SessionHandle), String>,
+    ) {
+        self.opening_sessions.remove(&session_id);
+        match result {
+            Ok((outcome, handle)) => {
+                if !handle.host.is_alive() {
+                    let _ = handle.cmd_tx.send(SessionCommand::ForceDetach);
+                    self.send(PluginMessage::SessionOpened {
+                        request_id,
+                        session_id,
+                        external_session_id: None,
+                        applied_options: BTreeMap::new(),
+                        options: Vec::new(),
+                        error: Some(
+                            "OpenCode ACP subprocess terminated during session open".into(),
+                        ),
+                    });
+                    return;
+                }
+
+                let proc_id = handle.host.process_id.clone();
+                let entry =
+                    self.managed_processes
+                        .entry(proc_id)
+                        .or_insert_with(|| ManagedProcessEntry {
+                            host: Arc::clone(&handle.host),
+                            session_ids: BTreeSet::new(),
+                        });
+                if entry.host.host_id != handle.host.host_id {
+                    entry.host = Arc::clone(&handle.host);
+                    entry.session_ids.clear();
+                }
+                entry.session_ids.insert(session_id.clone());
+                self.sessions.insert(session_id.clone(), handle);
+                self.emit_processes_updated();
+
+                self.send(PluginMessage::SessionOpened {
+                    request_id,
+                    session_id: session_id.clone(),
+                    external_session_id: Some(outcome.external_session_id),
+                    applied_options: outcome.applied_options,
+                    options: outcome.options,
+                    error: None,
+                });
+                if let Some(warning) = outcome.compat_warning {
+                    self.send(PluginMessage::Event {
+                        session_id,
+                        turn: None,
+                        body: WireEventBody::Notice {
+                            level: "warn".into(),
+                            message: warning,
+                        },
+                        raw: None,
+                    });
+                }
+            }
+            Err(error) => {
+                self.send(PluginMessage::SessionOpened {
+                    request_id,
+                    session_id,
+                    external_session_id: None,
+                    applied_options: BTreeMap::new(),
+                    options: Vec::new(),
+                    error: Some(error),
+                });
             }
         }
     }
@@ -238,13 +441,25 @@ impl HostDispatcher {
                 request_id,
                 session_id,
                 ..
-            } => self.on_session_close(request_id, session_id),
+            } => self.on_session_close(request_id, session_id, loop_tx.clone()),
             HostMessage::SessionUpdate {
                 request_id,
                 session_id,
                 options,
                 permission_policy,
             } => self.on_session_update(request_id, session_id, options, permission_policy),
+            HostMessage::ProcessStop {
+                request_id,
+                process_id,
+                ..
+            } => self.on_process_stop(request_id, process_id, loop_tx.clone()),
+            other => self.route_session_message(other),
+        }
+        None
+    }
+
+    fn route_session_message(&mut self, msg: HostMessage) {
+        match msg {
             HostMessage::Prompt {
                 request_id,
                 session_id,
@@ -301,8 +516,8 @@ impl HostDispatcher {
                 code: "elicitation_not_supported".into(),
                 message: "OpenCode plugin does not advertise elicitation capability".into(),
             }),
+            _ => {}
         }
-        None
     }
 
     fn on_hello(
@@ -434,10 +649,12 @@ impl HostDispatcher {
 
         self.opening_sessions.insert(params.session_id.clone());
         let outbound = self.outbound.clone();
+        let pool = self.pool.clone();
+        let host_event_tx = self.host_event_tx.clone();
         let request_id = params.request_id;
         let session_id = params.session_id;
         tokio::spawn(async move {
-            let result = session::spawn_session(launch, outbound).await;
+            let result = session::spawn_session(launch, pool, host_event_tx, outbound).await;
             let _ = loop_tx.send(LoopEvent::SessionOpenDone {
                 request_id,
                 session_id,
@@ -457,6 +674,11 @@ impl HostDispatcher {
         let mut env = merged_cfg.env.clone();
         env.extend(params.env.iter().map(|(k, v)| (k.clone(), v.clone())));
 
+        let use_shared_host = params.env.is_empty()
+            && merged_cfg.command == self.base_config.command
+            && merged_cfg.env == self.base_config.env
+            && merged_cfg.build_acp_args() == self.base_config.build_acp_args();
+
         Ok(SessionLaunch {
             session_id: params.session_id.clone(),
             mode: params.mode,
@@ -466,6 +688,7 @@ impl HostDispatcher {
             env,
             permission_policy,
             plugin_config: merged_cfg,
+            use_shared_host,
         })
     }
 
@@ -504,7 +727,12 @@ impl HostDispatcher {
         });
     }
 
-    fn on_session_close(&mut self, request_id: String, session_id: String) {
+    fn on_session_close(
+        &mut self,
+        request_id: String,
+        session_id: String,
+        loop_tx: mpsc::UnboundedSender<LoopEvent>,
+    ) {
         let Some(handle) = self.sessions.remove(&session_id) else {
             self.send(PluginMessage::SessionClosed {
                 request_id,
@@ -513,14 +741,70 @@ impl HostDispatcher {
             });
             return;
         };
-        let outbound = self.outbound.clone();
+
+        let proc_id = handle.host.process_id.clone();
+        let isolate_host = if handle.host.kind == WireManagedProcessKind::Session {
+            handle.host.mark_intentional_stop();
+            self.managed_processes.remove(&proc_id).map(|e| e.host)
+        } else {
+            if let Some(entry) = self.managed_processes.get_mut(&proc_id) {
+                entry.session_ids.remove(&session_id);
+            }
+            None
+        };
+
         tokio::spawn(async move {
             close_session_handle(handle).await;
-            let _ = outbound.send(PluginEnvelope::new(PluginMessage::SessionClosed {
+            if let Some(host) = isolate_host {
+                host.terminate().await;
+            }
+            let _ = loop_tx.send(LoopEvent::SessionCloseFinished {
                 request_id,
                 session_id,
+            });
+        });
+    }
+
+    fn on_process_stop(
+        &mut self,
+        request_id: String,
+        process_id: String,
+        loop_tx: mpsc::UnboundedSender<LoopEvent>,
+    ) {
+        let Some(entry) = self.managed_processes.remove(&process_id) else {
+            self.send(PluginMessage::ProcessStopped {
+                request_id,
+                process_id,
+                stopped: false,
                 error: None,
-            }));
+            });
+            return;
+        };
+
+        entry.host.mark_intentional_stop();
+        let closed_session_ids: Vec<String> = entry.session_ids.into_iter().collect();
+        let mut handles = Vec::with_capacity(closed_session_ids.len());
+        for sid in &closed_session_ids {
+            if let Some(handle) = self.sessions.remove(sid) {
+                handles.push(handle);
+            }
+        }
+
+        let pool = self.pool.clone();
+        let host = entry.host;
+        tokio::spawn(async move {
+            if host.kind == WireManagedProcessKind::Shared {
+                let _ = pool.clear_shared_if_matches(host.host_id).await;
+            }
+            for handle in handles {
+                force_detach_handle(handle).await;
+            }
+            host.terminate().await;
+            let _ = loop_tx.send(LoopEvent::ProcessStopFinished {
+                request_id,
+                process_id,
+                closed_session_ids,
+            });
         });
     }
 
@@ -559,6 +843,14 @@ impl HostDispatcher {
         for waiter in join_set {
             let _ = waiter.await;
         }
+        let hosts: Vec<Arc<AcpHost>> = std::mem::take(&mut self.managed_processes)
+            .into_values()
+            .map(|e| e.host)
+            .collect();
+        for host in hosts {
+            host.terminate().await;
+        }
+        self.pool.shutdown_shared().await;
     }
 }
 
@@ -578,5 +870,34 @@ async fn close_session_handle(handle: SessionHandle) {
     {
         task.abort();
         let _ = task.await;
+    }
+}
+
+async fn force_detach_handle(handle: SessionHandle) {
+    let _ = handle.cmd_tx.send(SessionCommand::ForceDetach);
+    let mut task = handle.task;
+    if tokio::time::timeout(Duration::from_millis(500), &mut task)
+        .await
+        .is_err()
+    {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
+async fn await_exit_or_detach_handle(handle: SessionHandle) {
+    let mut task = handle.task;
+    if tokio::time::timeout(Duration::from_secs(2), &mut task)
+        .await
+        .is_err()
+    {
+        let _ = handle.cmd_tx.send(SessionCommand::ForceDetach);
+        if tokio::time::timeout(Duration::from_millis(500), &mut task)
+            .await
+            .is_err()
+        {
+            task.abort();
+            let _ = task.await;
+        }
     }
 }

@@ -265,6 +265,28 @@ pub enum WireEventBody {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireManagedProcessKind {
+    Shared,
+    Session,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireManagedProcess {
+    pub process_id: String,
+    pub kind: WireManagedProcessKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub session_ids: Vec<String>,
+    pub started_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostEnvelope {
@@ -372,6 +394,12 @@ pub enum HostMessage {
         status: String,
         #[serde(default)]
         answers: BTreeMap<String, Value>,
+    },
+    ProcessStop {
+        request_id: String,
+        process_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
 }
 
@@ -496,6 +524,17 @@ pub enum PluginMessage {
         description: Option<String>,
         #[serde(default)]
         fields: Vec<WireElicitationField>,
+    },
+    ProcessesUpdated {
+        #[serde(default)]
+        processes: Vec<WireManagedProcess>,
+    },
+    ProcessStopped {
+        request_id: String,
+        process_id: String,
+        stopped: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     Error {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -630,6 +669,44 @@ mod tests {
         assert!(encoded_updated.contains(r#""type":"session_updated""#));
         assert!(encoded_updated.contains(r#""appliedOptions""#));
         assert_eq!(decode_plugin_line(&encoded_updated).unwrap(), updated);
+
+        let proc_stop = HostEnvelope::new(HostMessage::ProcessStop {
+            request_id: "pstop-1".into(),
+            process_id: "shared:default".into(),
+            reason: Some("user_requested".into()),
+        });
+        let encoded_pstop = encode_host_line(&proc_stop).unwrap();
+        assert!(encoded_pstop.contains(r#""type":"process_stop""#));
+        assert!(encoded_pstop.contains(r#""processId":"shared:default""#));
+        assert_eq!(decode_host_line(&encoded_pstop).unwrap(), proc_stop);
+
+        let procs_updated = PluginEnvelope::new(PluginMessage::ProcessesUpdated {
+            processes: vec![WireManagedProcess {
+                process_id: "shared:default".into(),
+                kind: WireManagedProcessKind::Shared,
+                pid: Some(4242),
+                command: "agy acp".into(),
+                cwd: Some("/workspace".into()),
+                session_ids: vec!["s1".into(), "s2".into()],
+                started_at: "2026-04-17T12:00:00.000Z".into(),
+            }],
+        });
+        let encoded_procs = encode_plugin_line(&procs_updated).unwrap();
+        assert!(encoded_procs.contains(r#""type":"processes_updated""#));
+        assert!(encoded_procs.contains(r#""kind":"shared""#));
+        assert!(encoded_procs.contains(r#""sessionIds":["s1","s2"]"#));
+        assert_eq!(decode_plugin_line(&encoded_procs).unwrap(), procs_updated);
+
+        let proc_stopped = PluginEnvelope::new(PluginMessage::ProcessStopped {
+            request_id: "pstop-1".into(),
+            process_id: "shared:default".into(),
+            stopped: true,
+            error: None,
+        });
+        let encoded_pstopped = encode_plugin_line(&proc_stopped).unwrap();
+        assert!(encoded_pstopped.contains(r#""type":"process_stopped""#));
+        assert!(encoded_pstopped.contains(r#""stopped":true"#));
+        assert_eq!(decode_plugin_line(&encoded_pstopped).unwrap(), proc_stopped);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 pub mod acp;
+pub mod acp_host;
 pub mod compat;
 pub mod config;
 pub mod mapper;

@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 use std::env;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
@@ -12,7 +13,9 @@ use tokio::sync::Mutex;
 use tokio::time::timeout;
 
 const STDERR_RING_CAPACITY: usize = 20;
-const GRACEFUL_EXIT_BUDGET: Duration = Duration::from_millis(1500);
+const GRACEFUL_EXIT_BUDGET: Duration = Duration::from_millis(500);
+#[cfg(windows)]
+const TREE_KILL_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Error)]
 pub enum ProcessError {
@@ -116,6 +119,10 @@ impl ClaudeProcess {
         stdin.flush().await
     }
 
+    pub fn pid(&self) -> Option<u32> {
+        self.child.id()
+    }
+
     pub async fn recent_stderr(&self) -> String {
         let guard = self.stderr_tail.lock().await;
         guard.join("\n")
@@ -127,10 +134,78 @@ impl ClaudeProcess {
             .await
             .is_err()
         {
-            let _ = self.child.kill().await;
-            let _ = self.child.wait().await;
+            terminate_owned_child_tree(&mut self.child).await;
         }
     }
+}
+
+/// Terminate an owned child subprocess tree safely if it has not already exited.
+pub async fn terminate_owned_child_tree(child: &mut Child) {
+    if child.try_wait().ok().flatten().is_some() {
+        return;
+    }
+
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        let mut killer = Command::new("taskkill");
+        killer
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Ok(mut proc) = killer.spawn() {
+            let _ = timeout(TREE_KILL_WAIT, proc.wait()).await;
+        }
+    }
+
+    if child.try_wait().ok().flatten().is_none() {
+        let _ = child.kill().await;
+    }
+    let _ = child.wait().await;
+}
+
+/// Format current UTC wall-clock time as an RFC3339 timestamp (`YYYY-MM-DDTHH:MM:SS.mmmZ`).
+pub fn now_rfc3339_utc() -> String {
+    let dur = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    format_unix_rfc3339_utc(dur.as_secs(), dur.subsec_millis())
+}
+
+pub fn format_unix_rfc3339_utc(secs: u64, millis: u32) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
+/// Build a concise human-readable command summary (e.g. `"claude"`).
+pub fn display_command_summary(command: &str) -> String {
+    let trimmed = command.trim();
+    let file_name = trimmed
+        .rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(trimmed);
+    Path::new(file_name)
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(file_name)
+        .to_string()
 }
 
 fn spawn_stderr_drain(stderr: ChildStderr, ring: Arc<Mutex<Vec<String>>>, log_tag: String) {
@@ -360,5 +435,19 @@ mod tests {
             ),
             Err(ProcessError::CommandNotFound { .. })
         ));
+    }
+
+    #[test]
+    fn formats_rfc3339_utc_timestamps_and_command_summaries() {
+        assert_eq!(format_unix_rfc3339_utc(0, 0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(
+            format_unix_rfc3339_utc(1_709_164_800, 42),
+            "2024-02-29T00:00:00.042Z"
+        );
+        assert_eq!(display_command_summary("claude"), "claude");
+        assert_eq!(
+            display_command_summary("C:\\tools\\mock-claude.exe"),
+            "mock-claude"
+        );
     }
 }

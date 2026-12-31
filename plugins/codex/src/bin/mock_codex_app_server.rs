@@ -7,10 +7,8 @@ struct MockState {
     next_thread_seq: u64,
     next_turn_seq: u64,
     next_server_req_id: i64,
-    active_turn_id: Option<String>,
-    active_thread_id: Option<String>,
-    waiting_steer: bool,
-    waiting_cancel: bool,
+    thread_cwds: HashMap<String, String>,
+    active_turns: HashMap<String, String>,
     pending_server_requests: HashMap<i64, PendingServerKind>,
 }
 
@@ -27,10 +25,8 @@ impl MockState {
             next_thread_seq: 1,
             next_turn_seq: 1,
             next_server_req_id: 100,
-            active_turn_id: None,
-            active_thread_id: None,
-            waiting_steer: false,
-            waiting_cancel: false,
+            thread_cwds: HashMap::new(),
+            active_turns: HashMap::new(),
             pending_server_requests: HashMap::new(),
         }
     }
@@ -130,8 +126,8 @@ fn handle_model_list(out: &mut impl Write, id: &Value) {
 fn handle_thread_start(state: &mut MockState, out: &mut impl Write, id: &Value, params: &Value) {
     let tid = format!("thread-{}", state.next_thread_seq);
     state.next_thread_seq += 1;
-    state.active_thread_id = Some(tid.clone());
     let cwd = params["cwd"].as_str().unwrap_or(".");
+    state.thread_cwds.insert(tid.clone(), cwd.to_string());
     let model = params["model"].as_str().unwrap_or("gpt-5.3-codex");
     let approval = params["approvalPolicy"].as_str().unwrap_or("on-request");
     let sandbox = params["sandbox"].as_str().unwrap_or("workspace-write");
@@ -155,8 +151,8 @@ fn handle_thread_resume(state: &mut MockState, out: &mut impl Write, id: &Value,
         send_error(out, id, -32602, "missing threadId");
         return;
     };
-    state.active_thread_id = Some(tid.to_string());
     let cwd = params["cwd"].as_str().unwrap_or(".");
+    state.thread_cwds.insert(tid.to_string(), cwd.to_string());
     let model = params["model"].as_str().unwrap_or("gpt-5.3-codex");
     let approval = params["approvalPolicy"].as_str().unwrap_or("on-request");
     send_response(
@@ -289,10 +285,9 @@ fn handle_turn_start(state: &mut MockState, out: &mut impl Write, id: &Value, pa
         .to_string();
     let turn_id = format!("turn-{}", state.next_turn_seq);
     state.next_turn_seq += 1;
-    state.active_thread_id = Some(thread_id.clone());
-    state.active_turn_id = Some(turn_id.clone());
-    state.waiting_steer = false;
-    state.waiting_cancel = false;
+    state
+        .active_turns
+        .insert(thread_id.clone(), turn_id.clone());
 
     send_response(
         out,
@@ -306,6 +301,33 @@ fn handle_turn_start(state: &mut MockState, out: &mut impl Write, id: &Value, pa
     );
 
     let text = first_text_input(params);
+    if text.contains("SCENARIO:CRASH") {
+        eprintln!("mock-codex-app-server: simulated fatal crash");
+        std::process::exit(9);
+    }
+    if text.contains("SCENARIO:SESSION_INFO") {
+        let cwd = params["cwd"]
+            .as_str()
+            .or_else(|| state.thread_cwds.get(&thread_id).map(String::as_str))
+            .unwrap_or("");
+        send_notification(
+            out,
+            "item/agentMessage/delta",
+            json!({
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "itemId": "msg-info",
+                "delta": format!("pid={}|thread={}|cwd={}", std::process::id(), thread_id, cwd)
+            }),
+        );
+        send_notification(
+            out,
+            "turn/completed",
+            json!({ "threadId": thread_id, "turn": { "id": turn_id, "status": "completed", "items": [] } }),
+        );
+        state.active_turns.remove(&thread_id);
+        return;
+    }
     if text.contains("SCENARIO:ECHO_TURN_PARAMS") {
         let model = params["model"].as_str().unwrap_or("");
         let effort = params["effort"].as_str().unwrap_or("");
@@ -329,11 +351,10 @@ fn handle_turn_start(state: &mut MockState, out: &mut impl Write, id: &Value, pa
             "turn/completed",
             json!({ "threadId": thread_id, "turn": { "id": turn_id, "status": "completed", "items": [] } }),
         );
-        state.active_turn_id = None;
+        state.active_turns.remove(&thread_id);
         return;
     }
     if text.contains("SCENARIO:STEER") {
-        state.waiting_steer = true;
         send_notification(
             out,
             "item/agentMessage/delta",
@@ -342,7 +363,6 @@ fn handle_turn_start(state: &mut MockState, out: &mut impl Write, id: &Value, pa
         return;
     }
     if text.contains("SCENARIO:CANCEL") {
-        state.waiting_cancel = true;
         send_notification(
             out,
             "item/agentMessage/delta",
@@ -487,17 +507,18 @@ fn handle_turn_start(state: &mut MockState, out: &mut impl Write, id: &Value, pa
                 }
             }),
         );
-        state.active_turn_id = None;
+        state.active_turns.remove(&thread_id);
         return;
     }
 
     emit_stream_multimodal(out, &thread_id, &turn_id, params);
-    state.active_turn_id = None;
+    state.active_turns.remove(&thread_id);
 }
 
 fn handle_turn_steer(state: &mut MockState, out: &mut impl Write, id: &Value, params: &Value) {
+    let thread_id = params["threadId"].as_str().unwrap_or("thread-1");
     let expected = params["expectedTurnId"].as_str().unwrap_or("");
-    let Some(active) = state.active_turn_id.clone() else {
+    let Some(active) = state.active_turns.get(thread_id).cloned() else {
         send_error(out, id, -32000, "no active turn");
         return;
     };
@@ -507,7 +528,6 @@ fn handle_turn_steer(state: &mut MockState, out: &mut impl Write, id: &Value, pa
     }
     send_response(out, id, json!({ "turnId": active }));
     let steered = first_text_input(params);
-    let thread_id = state.active_thread_id.as_deref().unwrap_or("thread-1");
     send_notification(
         out,
         "item/agentMessage/delta",
@@ -518,22 +538,20 @@ fn handle_turn_steer(state: &mut MockState, out: &mut impl Write, id: &Value, pa
         "turn/completed",
         json!({ "threadId": thread_id, "turn": { "id": active, "status": "completed", "items": [] } }),
     );
-    state.active_turn_id = None;
-    state.waiting_steer = false;
+    state.active_turns.remove(thread_id);
 }
 
 fn handle_turn_interrupt(state: &mut MockState, out: &mut impl Write, id: &Value, params: &Value) {
     let turn_id = params["turnId"].as_str().unwrap_or("");
     let thread_id = params["threadId"].as_str().unwrap_or("thread-1");
     send_response(out, id, json!({}));
-    if state.active_turn_id.as_deref() == Some(turn_id) {
+    if state.active_turns.get(thread_id).map(String::as_str) == Some(turn_id) {
         send_notification(
             out,
             "turn/completed",
             json!({ "threadId": thread_id, "turn": { "id": turn_id, "status": "interrupted", "items": [] } }),
         );
-        state.active_turn_id = None;
-        state.waiting_cancel = false;
+        state.active_turns.remove(thread_id);
     }
 }
 
@@ -555,7 +573,7 @@ fn handle_client_response(state: &mut MockState, out: &mut impl Write, id_num: i
                 "turn/completed",
                 json!({ "threadId": thread_id, "turn": { "id": turn_id, "status": "completed", "items": [] } }),
             );
-            state.active_turn_id = None;
+            state.active_turns.remove(&thread_id);
         }
         PendingServerKind::FileApproval { thread_id, turn_id } => {
             let decision = result["decision"].as_str().unwrap_or("unknown");
@@ -569,7 +587,7 @@ fn handle_client_response(state: &mut MockState, out: &mut impl Write, id_num: i
                 "turn/completed",
                 json!({ "threadId": thread_id, "turn": { "id": turn_id, "status": "completed", "items": [] } }),
             );
-            state.active_turn_id = None;
+            state.active_turns.remove(&thread_id);
         }
         PendingServerKind::ToolUserInput { thread_id, turn_id } => {
             let ans = result["answers"]["target"]["answers"][0]
@@ -585,7 +603,7 @@ fn handle_client_response(state: &mut MockState, out: &mut impl Write, id_num: i
                 "turn/completed",
                 json!({ "threadId": thread_id, "turn": { "id": turn_id, "status": "completed", "items": [] } }),
             );
-            state.active_turn_id = None;
+            state.active_turns.remove(&thread_id);
         }
         PendingServerKind::McpElicitation { thread_id, turn_id } => {
             let action = result["action"].as_str().unwrap_or("none");
@@ -600,7 +618,7 @@ fn handle_client_response(state: &mut MockState, out: &mut impl Write, id_num: i
                 "turn/completed",
                 json!({ "threadId": thread_id, "turn": { "id": turn_id, "status": "completed", "items": [] } }),
             );
-            state.active_turn_id = None;
+            state.active_turns.remove(&thread_id);
         }
     }
 }
