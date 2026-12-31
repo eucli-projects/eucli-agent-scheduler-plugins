@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-31T13:49:10Z",
+  "updatedAt": "2026-12-31T13:52:09Z",
   "plugins": [
     {
       "id": "antigravity",
@@ -343,6 +343,52 @@
               "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/codex-v0.1.1/codex-0.1.1-windows-x86_64.zip",
               "sha256": "a71f87af7ace3c24bd3d2e202598cb9f7ba60664d92eca929c2938d8a083797d",
               "sizeBytes": 1161432
+            }
+          ]
+        },
+        {
+          "version": "0.2.0",
+          "publishedAt": "2026-12-31T13:52:09Z",
+          "schedulerCompatibility": ">=0.2.0, <1.0.0",
+          "protocolVersion": 1,
+          "capabilities": {
+            "commands": false,
+            "configOptions": true,
+            "elicitation": true,
+            "multimodalImage": true,
+            "plan": true,
+            "resume": true,
+            "steering": true,
+            "usage": true
+          },
+          "upstreamCompatibility": {
+            "target": "codex-cli",
+            "protocol": "codex-app-server-v2",
+            "verifiedVersion": "0.172.0",
+            "testedRange": ">=0.172.0, <0.173.0",
+            "policy": "warn-on-untested"
+          },
+          "artifacts": [
+            {
+              "os": "linux",
+              "arch": "aarch64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/codex-v0.2.0/codex-0.2.0-linux-aarch64.zip",
+              "sha256": "76d6191bd600d47ebd1001db991480ab299130f539724f5655deb2f91bc0667b",
+              "sizeBytes": 1510691
+            },
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/codex-v0.2.0/codex-0.2.0-linux-x86_64.zip",
+              "sha256": "75add4b261649cc39a1ee7b2a45d1521e0cd9cc3288a080ab9e3db42e3bd948e",
+              "sizeBytes": 1494244
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/codex-v0.2.0/codex-0.2.0-windows-x86_64.zip",
+              "sha256": "8e9536d65a6eebd4ddcdcfc3251f110b4ab599ecb32beafc8338d602cf127d78",
+              "sizeBytes": 1273887
             }
           ]
         }
