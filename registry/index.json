@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-31T13:52:09Z",
+  "updatedAt": "2026-12-31T13:55:25Z",
   "plugins": [
     {
       "id": "antigravity",
@@ -689,6 +689,52 @@
               "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/opencode-v0.1.0/opencode-0.1.0-windows-x86_64.zip",
               "sha256": "5a53e23bdb50a7ced50800c961c5fc72a90501bfbaa014d6feab56e833c4f28a",
               "sizeBytes": 1320799
+            }
+          ]
+        },
+        {
+          "version": "0.2.0",
+          "publishedAt": "2026-12-31T13:55:25Z",
+          "schedulerCompatibility": ">=0.2.0, <1.0.0",
+          "protocolVersion": 1,
+          "capabilities": {
+            "commands": true,
+            "configOptions": true,
+            "elicitation": false,
+            "multimodalImage": true,
+            "plan": true,
+            "resume": true,
+            "steering": false,
+            "usage": true
+          },
+          "upstreamCompatibility": {
+            "target": "opencode-cli",
+            "protocol": "opencode-acp-v1",
+            "verifiedVersion": "2.6.7",
+            "testedRange": ">=2.6.0, <3.0.0",
+            "policy": "warn-on-untested"
+          },
+          "artifacts": [
+            {
+              "os": "linux",
+              "arch": "aarch64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/opencode-v0.2.0/opencode-0.2.0-linux-aarch64.zip",
+              "sha256": "6f7cfa2adb31fb442607f9d5391944597f271bab02d1bae114996f11f4f02f10",
+              "sizeBytes": 1680056
+            },
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/opencode-v0.2.0/opencode-0.2.0-linux-x86_64.zip",
+              "sha256": "0c4d9ef784f9f09d0660665de7afb346a6e420b1146d7527c9f8e92597db74df",
+              "sizeBytes": 1667430
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/opencode-v0.2.0/opencode-0.2.0-windows-x86_64.zip",
+              "sha256": "47438d610365c5be8360d0a74253a2fde6f1128ada94b5c1f7da277e842731b7",
+              "sizeBytes": 1420811
             }
           ]
         }
