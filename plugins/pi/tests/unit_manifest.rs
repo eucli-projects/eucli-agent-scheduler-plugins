@@ -25,7 +25,10 @@ fn manifest_json_matches_central_protocol_v1_contract() {
     );
     assert_eq!(manifest["id"].as_str(), Some("pi"));
     assert_eq!(manifest["name"].as_str(), Some("Pi Native RPC Plugin"));
-    assert_eq!(manifest["version"].as_str(), Some(env!("CARGO_PKG_VERSION")));
+    assert_eq!(
+        manifest["version"].as_str(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
     assert_eq!(
         manifest["version"].as_str(),
         Some(env!("CARGO_PKG_VERSION"))
