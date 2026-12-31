@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-31T13:58:02Z",
+  "updatedAt": "2026-12-31T14:00:59Z",
   "plugins": [
     {
       "id": "antigravity",
@@ -835,6 +835,52 @@
               "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/pi-v0.1.0/pi-0.1.0-windows-x86_64.zip",
               "sha256": "6bc7dbdfab66f2658bdd52efac8fe4fe5b442951d43b033bdf4fcbbb4563281c",
               "sizeBytes": 907443
+            }
+          ]
+        },
+        {
+          "version": "0.1.1",
+          "publishedAt": "2026-12-31T14:00:59Z",
+          "schedulerCompatibility": ">=0.2.0, <1.0.0",
+          "protocolVersion": 1,
+          "capabilities": {
+            "commands": true,
+            "configOptions": true,
+            "elicitation": true,
+            "multimodalImage": true,
+            "plan": false,
+            "resume": true,
+            "steering": true,
+            "usage": true
+          },
+          "upstreamCompatibility": {
+            "target": "pi-cli",
+            "protocol": "pi-rpc-jsonl-v1",
+            "verifiedVersion": "1.12.0",
+            "testedRange": ">=1.12.0, <1.13.0",
+            "policy": "warn-on-untested"
+          },
+          "artifacts": [
+            {
+              "os": "linux",
+              "arch": "aarch64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/pi-v0.1.1/pi-0.1.1-linux-aarch64.zip",
+              "sha256": "dff09530a036b43e7e57ea75581ed4a73ecad1d79461c1aee05718fd76f86368",
+              "sizeBytes": 1126249
+            },
+            {
+              "os": "linux",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/pi-v0.1.1/pi-0.1.1-linux-x86_64.zip",
+              "sha256": "4251b2d1f753f3553e59bd74d470cda9f836771824a5e57f300d6008d95f7b4b",
+              "sizeBytes": 1127433
+            },
+            {
+              "os": "windows",
+              "arch": "x86_64",
+              "url": "https://github.com/eucli-projects/eucli-agent-scheduler-plugins/releases/download/pi-v0.1.1/pi-0.1.1-windows-x86_64.zip",
+              "sha256": "c74055b6c2fa366bba19e6ab9aa0c3fe8bbc43eed97466f374337858029fb251",
+              "sizeBytes": 940604
             }
           ]
         }
